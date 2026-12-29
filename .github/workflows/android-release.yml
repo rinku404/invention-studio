@@ -1,0 +1,78 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK (API 37)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-37 build-tools;36.0.0'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode Release Keystore
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        shell: bash
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: Run KMP Core Unit Tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :core:rig-3d:jvmTest :core:hampton-geometry:jvmTest :core:canvas-engine:jvmTest :core:ai-mentor:jvmTest :core:storage:jvmTest --no-daemon
+
+      - name: Build Signed Release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          ./gradlew :androidApp:assembleRelease \
+            -PappVersionCode=${{ github.run_number }} \
+            -PappVersionName=0.1.${{ github.run_number }} \
+            --no-daemon
+
+      - name: Prepare Release Artifact
+        run: |
+          APK_NAME="invention-studio-v0.1.${{ github.run_number }}.apk"
+          cp androidApp/build/outputs/apk/release/androidApp-release.apk "$APK_NAME"
+          echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release (Latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v0.1.${{ github.run_number }}"
+          NOTES=$(cat <<EOF
+          Automated Tab S6 Lite APK build from commit \`${{ github.sha }}\`.
+
+          - versionCode: ${{ github.run_number }}
+          - versionName: 0.1.${{ github.run_number }}
+          - Install once from browser on your tablet, then tap **↑ Update** inside Invention Studio for all future builds!
+          EOF
+          )
+          gh release create "$TAG" "$APK_NAME" \
+            --title "Invention Studio $TAG" \
+            --notes "$NOTES" \
+            --latest
