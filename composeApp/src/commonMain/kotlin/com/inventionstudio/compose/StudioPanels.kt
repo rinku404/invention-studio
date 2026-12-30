@@ -106,47 +106,61 @@ private fun TopContextPill(
         controller.screenMode == EditorScreenMode.ASSET_EDITOR -> {
             Row(
                 modifier = modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(StudioColors.PanelBg)
-                    .border(1.dp, StudioColors.WarningAmber, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                StudioVectorIcon(StudioIcon.SCULPT, StudioColors.WarningAmber, 14.dp)
                 Text(
-                    text = "ASSET EDITOR · ${controller.editingAssetDraft.name}",
-                    color = StudioColors.WarningAmber,
+                    text = controller.editingAssetDraft.name,
+                    color = StudioColors.TextPrimary,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                 )
-                StudioChipButton("Save & Return", StudioColors.BalancedGreen, true) {
-                    controller.saveAssetEditorAndReturn(addToSceneIfNew = true)
-                }
-                StudioChipButton("Cancel", StudioColors.TextMuted, false) {
-                    controller.exitAssetEditorWithoutSaving()
-                }
+                StudioCompactTile(
+                    icon = StudioIcon.SAVE_CHECK,
+                    label = "Save",
+                    selected = true,
+                    accent = StudioColors.BalancedGreen,
+                    onClick = { controller.saveAssetEditorAndReturn(addToSceneIfNew = true) },
+                )
+                StudioCompactTile(
+                    icon = StudioIcon.CLOSE,
+                    label = "Cancel",
+                    selected = false,
+                    accent = StudioColors.TextMuted,
+                    onClick = { controller.exitAssetEditorWithoutSaving() },
+                )
             }
         }
 
         controller.pickingJointForSketchId != null -> {
             Row(
                 modifier = modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(StudioColors.PanelBg)
-                    .border(1.dp, StudioColors.WarningAmber, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .border(1.dp, StudioColors.WarningAmber.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                StudioVectorIcon(StudioIcon.TARGET_PICK, StudioColors.WarningAmber, 14.dp)
                 Text(
-                    text = "Tap any glowing joint on the 3D asset with S-Pen to anchor this plane",
-                    color = StudioColors.WarningAmber,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = "Tap joint to anchor plane",
+                    color = StudioColors.TextPrimary,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
-                StudioChipButton("Cancel", StudioColors.TextMuted, false) {
-                    controller.pickingJointForSketchId?.let { controller.startPickJointForSketch(it) }
-                }
+                StudioCompactTile(
+                    icon = StudioIcon.CLOSE,
+                    label = "Cancel",
+                    selected = false,
+                    accent = StudioColors.TextMuted,
+                    onClick = { controller.pickingJointForSketchId?.let { controller.startPickJointForSketch(it) } },
+                )
             }
         }
 
@@ -154,22 +168,27 @@ private fun TopContextPill(
             val sk = controller.activeItem() as? ChildSketchPlaneItem
             Row(
                 modifier = modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(StudioColors.PanelBg)
-                    .border(1.dp, StudioColors.HamptonViolet, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .border(1.dp, StudioColors.HamptonViolet.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                StudioVectorIcon(StudioIcon.FLAT_PLANE, StudioColors.HamptonViolet, 14.dp)
                 Text(
-                    text = "FLAT SKETCH PLANE · ${sk?.name ?: ""} (${sk?.anchorJointId ?: ""}) — Draw with S-Pen",
-                    color = Color(0xFFC4B5FD),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = "${sk?.name ?: "Plane"} · ${sk?.anchorJointId ?: ""}",
+                    color = StudioColors.TextPrimary,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
-                StudioChipButton("Finish Sketch", StudioColors.BalancedGreen, true) {
-                    controller.exitSketchFlatEdit()
-                }
+                StudioCompactTile(
+                    icon = StudioIcon.SAVE_CHECK,
+                    label = "Done",
+                    selected = true,
+                    accent = StudioColors.BalancedGreen,
+                    onClick = { controller.exitSketchFlatEdit() },
+                )
             }
         }
     }

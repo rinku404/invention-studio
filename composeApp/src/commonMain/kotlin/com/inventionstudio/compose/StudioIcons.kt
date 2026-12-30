@@ -48,6 +48,19 @@ enum class StudioIcon {
     RESET_SMALL,
     TRASH,
     EDIT_PEN,
+    CHEVRON_DOWN,
+    CHEVRON_RIGHT,
+    CHEVRON_LEFT,
+    CHEVRON_UP,
+    CLOSE,
+    PLUS,
+    INDENT,
+    OUTDENT,
+    FORM_BOX,
+    FORM_CYLINDER,
+    FORM_EGG,
+    FORM_JOINT,
+    CLEAR_INK,
 }
 
 @Composable
@@ -387,6 +400,94 @@ fun StudioVectorIcon(
                     close()
                 }
                 drawPath(path, tint, style = stroke)
+            }
+
+            StudioIcon.CHEVRON_DOWN -> {
+                drawChevron(p(0.50f, 0.68f), p(0.22f, 0.36f), p(0.78f, 0.36f), tint, sw)
+            }
+
+            StudioIcon.CHEVRON_UP -> {
+                drawChevron(p(0.50f, 0.32f), p(0.22f, 0.64f), p(0.78f, 0.64f), tint, sw)
+            }
+
+            StudioIcon.CHEVRON_RIGHT -> {
+                drawChevron(p(0.66f, 0.50f), p(0.36f, 0.22f), p(0.36f, 0.78f), tint, sw)
+            }
+
+            StudioIcon.CHEVRON_LEFT -> {
+                drawChevron(p(0.34f, 0.50f), p(0.64f, 0.22f), p(0.64f, 0.78f), tint, sw)
+            }
+
+            StudioIcon.CLOSE -> {
+                drawLine(tint, p(0.24f, 0.24f), p(0.76f, 0.76f), sw, StrokeCap.Round)
+                drawLine(tint, p(0.76f, 0.24f), p(0.24f, 0.76f), sw, StrokeCap.Round)
+            }
+
+            StudioIcon.PLUS -> {
+                drawLine(tint, p(0.50f, 0.20f), p(0.50f, 0.80f), sw, StrokeCap.Round)
+                drawLine(tint, p(0.20f, 0.50f), p(0.80f, 0.50f), sw, StrokeCap.Round)
+            }
+
+            StudioIcon.INDENT -> {
+                drawLine(tint, p(0.20f, 0.22f), p(0.20f, 0.56f), sw, StrokeCap.Round)
+                drawLine(tint, p(0.20f, 0.56f), p(0.78f, 0.56f), sw, StrokeCap.Round)
+                drawChevron(p(0.78f, 0.56f), p(0.58f, 0.38f), p(0.58f, 0.74f), tint, sw)
+            }
+
+            StudioIcon.OUTDENT -> {
+                drawLine(tint, p(0.80f, 0.22f), p(0.80f, 0.56f), sw, StrokeCap.Round)
+                drawLine(tint, p(0.80f, 0.56f), p(0.22f, 0.56f), sw, StrokeCap.Round)
+                drawChevron(p(0.22f, 0.56f), p(0.42f, 0.38f), p(0.42f, 0.74f), tint, sw)
+            }
+
+            StudioIcon.FORM_BOX -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = p(0.18f, 0.22f),
+                    size = Size(w * 0.64f, h * 0.56f),
+                    cornerRadius = CornerRadius(2.5f, 2.5f),
+                    style = stroke,
+                )
+                drawLine(tint, p(0.18f, 0.42f), p(0.82f, 0.42f), sw * 0.75f, StrokeCap.Round)
+            }
+
+            StudioIcon.FORM_CYLINDER -> {
+                drawOval(tint, topLeft = p(0.22f, 0.14f), size = Size(w * 0.56f, h * 0.22f), style = stroke)
+                drawLine(tint, p(0.22f, 0.25f), p(0.22f, 0.74f), sw, StrokeCap.Round)
+                drawLine(tint, p(0.78f, 0.25f), p(0.78f, 0.74f), sw, StrokeCap.Round)
+                drawArc(
+                    color = tint,
+                    startAngle = 0f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = p(0.22f, 0.63f),
+                    size = Size(w * 0.56f, h * 0.22f),
+                    style = stroke,
+                )
+            }
+
+            StudioIcon.FORM_EGG -> {
+                drawOval(tint, topLeft = p(0.24f, 0.14f), size = Size(w * 0.52f, h * 0.72f), style = stroke)
+                drawArc(
+                    color = tint,
+                    startAngle = 15f,
+                    sweepAngle = 150f,
+                    useCenter = false,
+                    topLeft = p(0.25f, 0.40f),
+                    size = Size(w * 0.50f, h * 0.22f),
+                    style = Stroke(width = sw * 0.7f, cap = StrokeCap.Round),
+                )
+            }
+
+            StudioIcon.FORM_JOINT -> {
+                drawCircle(tint, w * 0.22f, p(0.50f, 0.50f), style = stroke)
+                drawCircle(tint, w * 0.08f, p(0.50f, 0.50f))
+            }
+
+            StudioIcon.CLEAR_INK -> {
+                drawLine(tint, p(0.20f, 0.78f), p(0.80f, 0.78f), sw, StrokeCap.Round)
+                drawLine(tint, p(0.32f, 0.24f), p(0.68f, 0.60f), sw, StrokeCap.Round)
+                drawLine(tint, p(0.68f, 0.24f), p(0.32f, 0.60f), sw, StrokeCap.Round)
             }
         }
     }

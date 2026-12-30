@@ -30,9 +30,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Right Collapsible Vertical Stack (No Tabs!):
- * - TOP (Collapsible): Unity Inspector — ONLY the selected object's Transform/Properties.
- * - BOTTOM (Collapsible): Layers Hierarchy (in Scene Studio) or Parts & Joints Tree (in Asset Editor).
+ * Right Collapsible Vertical Stack — unified with LeftToolRail's exact design grammar:
+ * - Single calm PanelBg container (16dp radius, 1dp PanelBorder), no nested glowing cards.
+ * - TOP (Collapsible): Inspector (selected object only).
+ * - BOTTOM (Collapsible): Layers (Scene) or Parts (Asset Editor) with transparent-until-selected rows.
  */
 @Composable
 fun RightStudioDock(
@@ -42,24 +43,19 @@ fun RightStudioDock(
     modifier: Modifier = Modifier,
 ) {
     if (!controller.rightDockExpanded) {
-        // Slim right-edge expand handle (>94% pure canvas!)
-        Box(
+        Column(
             modifier = modifier
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(StudioColors.PanelBg)
-                .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(12.dp))
+                .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(16.dp))
                 .clickable { controller.rightDockExpanded = true }
-                .padding(horizontal = 8.dp, vertical = 16.dp),
-            contentAlignment = Alignment.Center,
+                .padding(horizontal = 10.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("◀", color = StudioColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                StudioVectorIcon(StudioIcon.INSPECTOR, StudioColors.HamptonTerracotta, 15.dp)
-                StudioVectorIcon(StudioIcon.LAYERS, StudioColors.HamptonViolet, 15.dp)
-            }
+            StudioVectorIcon(StudioIcon.CHEVRON_LEFT, StudioColors.TextMuted, 14.dp)
+            StudioVectorIcon(StudioIcon.INSPECTOR, StudioColors.TextMuted, 16.dp)
+            StudioVectorIcon(StudioIcon.LAYERS, StudioColors.TextMuted, 16.dp)
         }
         return
     }
@@ -70,90 +66,95 @@ fun RightStudioDock(
 
     Column(
         modifier = modifier
-            .width(292.dp)
+            .width(276.dp)
             .fillMaxHeight()
             .clip(RoundedCornerShape(16.dp))
             .background(StudioColors.PanelBg)
             .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(16.dp)),
     ) {
-        // Compact Top Mode Header + Whole-Dock Collapse
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF161920))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = if (isAssetEditor) "ASSET EDITOR · ON-PART PULL" else "S-PEN EDIT · FINGERS VIEW",
-                color = if (isAssetEditor) StudioColors.WarningAmber else StudioColors.BalancedGreen,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(StudioColors.PanelElevated)
-                    .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(6.dp))
-                    .clickable { controller.rightDockExpanded = false }
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
-            ) {
-                Text("▶", color = StudioColors.TextMuted, fontSize = 10.sp)
-            }
-        }
-
-        HorizontalDivider(color = StudioColors.PanelBorder)
-
-        // ---- TOP COLLAPSIBLE SECTION: UNITY INSPECTOR ----
+        // ---- TOP COLLAPSIBLE SECTION: INSPECTOR ----
         Column(
             modifier = if (inspOpen) Modifier.fillMaxWidth().weight(if (layOpen) 1.15f else 1f) else Modifier.fillMaxWidth(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF1A1E26))
-                    .clickable { controller.inspectorExpanded = !controller.inspectorExpanded }
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(if (inspOpen) "▼" else "▶", color = StudioColors.TextMuted, fontSize = 9.sp)
-                StudioVectorIcon(StudioIcon.INSPECTOR, StudioColors.HamptonTerracotta, 14.dp)
-                Text("Inspector", color = StudioColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                val badgeName = if (isAssetEditor) {
-                    controller.selectedAssetNode()?.name ?: "None"
-                } else {
-                    controller.activeItem()?.name ?: "None"
-                }
-                Text(
-                    text = badgeName,
-                    color = StudioColors.TextMuted,
-                    fontSize = 9.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (!isAssetEditor && (controller.activeItemId != null || controller.sceneTool != SceneToolMode.NONE)) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(StudioColors.PanelElevated)
-                            .clickable { controller.deselectAll() }
-                            .padding(horizontal = 6.dp, vertical = 1.dp),
-                    ) {
-                        Text("×", color = StudioColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable { controller.inspectorExpanded = !controller.inspectorExpanded }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    StudioVectorIcon(
+                        icon = if (inspOpen) StudioIcon.CHEVRON_DOWN else StudioIcon.CHEVRON_RIGHT,
+                        tint = StudioColors.TextMuted,
+                        size = 11.dp,
+                    )
+                    StudioVectorIcon(
+                        icon = StudioIcon.INSPECTOR,
+                        tint = if (inspOpen) Color.White else StudioColors.TextMuted,
+                        size = 14.dp,
+                    )
+                    Text(
+                        text = "Inspector",
+                        color = StudioColors.TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    val badgeName = if (isAssetEditor) {
+                        controller.selectedAssetNode()?.name
+                    } else {
+                        controller.activeItem()?.name
+                    }
+                    if (badgeName != null) {
+                        Text(
+                            text = badgeName,
+                            color = StudioColors.TextMuted,
+                            fontSize = 9.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
+
+                if (!isAssetEditor && (controller.activeItemId != null || controller.sceneTool != SceneToolMode.NONE)) {
+                    StudioIconAction(
+                        icon = StudioIcon.CLOSE,
+                        active = false,
+                        accent = StudioColors.TextMuted,
+                        size = 12.dp,
+                        onClick = { controller.deselectAll() },
+                    )
+                }
+
+                StudioIconAction(
+                    icon = StudioIcon.CHEVRON_RIGHT,
+                    active = false,
+                    accent = StudioColors.TextMuted,
+                    size = 13.dp,
+                    onClick = { controller.rightDockExpanded = false },
+                )
             }
 
             if (inspOpen) {
+                HorizontalDivider(
+                    color = StudioColors.PanelBorder,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
                         .verticalScroll(rememberScrollState())
-                        .padding(8.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     UnityInspectorContent(
                         controller = controller,
@@ -165,44 +166,78 @@ fun RightStudioDock(
 
         HorizontalDivider(color = StudioColors.PanelBorder)
 
-        // ---- BOTTOM COLLAPSIBLE SECTION: LAYERS / PARTS & JOINTS ----
+        // ---- BOTTOM COLLAPSIBLE SECTION: LAYERS / PARTS ----
         Column(
             modifier = if (layOpen) Modifier.fillMaxWidth().weight(if (inspOpen) 0.85f else 1f) else Modifier.fillMaxWidth(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF1A1E26))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
-                    modifier = Modifier.weight(1f).clickable { controller.layersExpanded = !controller.layersExpanded },
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable { controller.layersExpanded = !controller.layersExpanded }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(if (layOpen) "▼" else "▶", color = StudioColors.TextMuted, fontSize = 9.sp)
-                    StudioVectorIcon(StudioIcon.LAYERS, StudioColors.HamptonViolet, 14.dp)
+                    StudioVectorIcon(
+                        icon = if (layOpen) StudioIcon.CHEVRON_DOWN else StudioIcon.CHEVRON_RIGHT,
+                        tint = StudioColors.TextMuted,
+                        size = 11.dp,
+                    )
+                    StudioVectorIcon(
+                        icon = StudioIcon.LAYERS,
+                        tint = if (layOpen) Color.White else StudioColors.TextMuted,
+                        size = 14.dp,
+                    )
                     Text(
-                        text = if (isAssetEditor) "Parts & Joints" else "Layers",
+                        text = if (isAssetEditor) "Parts" else "Layers",
                         color = StudioColors.TextPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
                 }
+
                 if (isAssetEditor) {
-                    SmallActionPill("+ Child", StudioColors.BalancedGreen, true) {
-                        val parentId = controller.assetSelectedNodeId ?: controller.editingAssetDraft.nodes.firstOrNull()?.id
-                        if (parentId != null) controller.pullOutNewAssetChildJoint(parentId)
-                    }
+                    StudioCompactTile(
+                        icon = StudioIcon.PLUS,
+                        label = "Child",
+                        selected = true,
+                        accent = StudioColors.BalancedGreen,
+                        onClick = {
+                            val parentId = controller.assetSelectedNodeId ?: controller.editingAssetDraft.nodes.firstOrNull()?.id
+                            if (parentId != null) controller.pullOutNewAssetChildJoint(parentId)
+                        },
+                    )
                 } else {
-                    SmallActionPill("+ Asset", StudioColors.HamptonViolet, true, onClick = onOpenAssets)
-                    SmallActionPill("+ 2D", StudioColors.ColEraseBlue, false) { controller.addStandalone2DSketch() }
+                    StudioCompactTile(
+                        icon = StudioIcon.PLUS,
+                        label = "Asset",
+                        selected = false,
+                        accent = StudioColors.HamptonViolet,
+                        onClick = onOpenAssets,
+                    )
+                    StudioCompactTile(
+                        icon = StudioIcon.PLUS,
+                        label = "2D",
+                        selected = false,
+                        accent = StudioColors.ColEraseBlue,
+                        onClick = { controller.addStandalone2DSketch() },
+                    )
                 }
             }
 
             if (layOpen) {
+                HorizontalDivider(
+                    color = StudioColors.PanelBorder,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -211,8 +246,8 @@ fun RightStudioDock(
                             if (!isAssetEditor) controller.deselectAll()
                         }
                         .verticalScroll(rememberScrollState())
-                        .padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     if (isAssetEditor) {
                         AssetPartsHierarchyList(controller = controller)
@@ -225,7 +260,6 @@ fun RightStudioDock(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SceneLayersHierarchyList(controller: StudioController) {
     val parentAssets = controller.layerTree.filter { it is Character3DLayerItem || it is CustomFormLayerItem }
@@ -237,7 +271,7 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                 val bp = controller.blueprintForId(item.blueprintId)
                 AssetParentRow(
                     name = item.name,
-                    subtitle = "${bp.name} · ${item.children.size} planes",
+                    subtitle = "${bp.name} · ${item.children.size}",
                     visible = item.visible,
                     locked = item.locked,
                     expanded = item.expanded,
@@ -277,7 +311,7 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
             is CustomFormLayerItem -> {
                 AssetParentRow(
                     name = item.name,
-                    subtitle = "${item.blueprint.nodes.size} joints · ${item.children.size} planes",
+                    subtitle = "${item.blueprint.nodes.size} parts · ${item.children.size}",
                     visible = item.visible,
                     locked = item.locked,
                     expanded = item.expanded,
@@ -318,38 +352,60 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(if (isSel) Color(0xFF222B3B) else StudioColors.PanelElevated)
-                        .border(1.dp, if (isSel) StudioColors.ColEraseBlue else StudioColors.PanelBorder, RoundedCornerShape(9.dp))
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSel) StudioColors.ColEraseBlue.copy(alpha = 0.22f) else Color.Transparent)
+                        .border(1.dp, if (isSel) StudioColors.ColEraseBlue else Color.Transparent, RoundedCornerShape(10.dp))
                         .clickable { controller.selectLayerItem(item.id) }
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                        .padding(horizontal = 5.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        EyeToggleButton(item.visible) { controller.toggleItemVisibility(item.id) }
-                        LockToggleButton(item.locked) { controller.toggleItemLocked(item.id) }
-                        StudioVectorIcon(StudioIcon.PEN, StudioColors.ColEraseBlue, 12.dp)
+                        EyeAction(item.visible) { controller.toggleItemVisibility(item.id) }
+                        LockAction(item.locked) { controller.toggleItemLocked(item.id) }
+                        StudioVectorIcon(
+                            StudioIcon.PEN,
+                            if (isSel) Color.White else StudioColors.TextMuted,
+                            13.dp,
+                            modifier = Modifier.padding(horizontal = 3.dp),
+                        )
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(item.name, color = StudioColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("2D Sketch · ${item.strokes.size} strokes", color = StudioColors.TextMuted, fontSize = 8.sp)
+                            Text(
+                                text = item.name,
+                                color = if (isSel) Color.White else StudioColors.TextPrimary,
+                                fontSize = 10.sp,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${item.strokes.size} strokes",
+                                color = StudioColors.TextMuted,
+                                fontSize = 8.sp,
+                            )
                         }
-                        TrashActionButton(enabled = !item.locked) { controller.deleteItem(item.id) }
+                        TrashAction(enabled = !item.locked) { controller.deleteItem(item.id) }
                     }
                     if (isSel && parentAssets.isNotEmpty()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(start = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Child of:", color = StudioColors.TextMuted, fontSize = 8.sp)
+                            StudioVectorIcon(StudioIcon.INDENT, StudioColors.TextMuted, 11.dp)
                             parentAssets.forEach { pa ->
-                                SmallActionPill("↳ ${pa.name}", StudioColors.HamptonTerracotta, false) {
-                                    controller.reparentStandaloneSketchAsChild(item.id, pa.id)
-                                }
+                                StudioOptionChip(
+                                    label = pa.name,
+                                    selected = false,
+                                    accent = StudioColors.HamptonTerracotta,
+                                    onClick = { controller.reparentStandaloneSketchAsChild(item.id, pa.id) },
+                                )
                             }
                         }
                     }
@@ -386,48 +442,85 @@ private fun AssetParentRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) accent.copy(alpha = 0.18f) else StudioColors.PanelElevated)
-            .border(1.dp, if (selected) accent else StudioColors.PanelBorder, RoundedCornerShape(10.dp))
+            .background(if (selected) accent.copy(alpha = 0.22f) else Color.Transparent)
+            .border(1.dp, if (selected) accent else Color.Transparent, RoundedCornerShape(10.dp))
             .clickable(onClick = onSelect)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(StudioColors.StudioBg)
-                    .clickable(onClick = onToggleExpand)
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-            ) {
-                Text(if (expanded) "▼" else "▶", color = StudioColors.TextMuted, fontSize = 8.sp)
-            }
-            EyeToggleButton(visible, onToggleVisible)
-            LockToggleButton(locked, onToggleLocked)
-            StudioVectorIcon(icon, accent, 12.dp)
+            StudioIconAction(
+                icon = if (expanded) StudioIcon.CHEVRON_DOWN else StudioIcon.CHEVRON_RIGHT,
+                active = false,
+                accent = StudioColors.TextMuted,
+                size = 10.dp,
+                onClick = onToggleExpand,
+            )
+            EyeAction(visible, onToggleVisible)
+            LockAction(locked, onToggleLocked)
+            StudioVectorIcon(
+                icon = icon,
+                tint = if (selected) Color.White else accent,
+                size = 13.dp,
+                modifier = Modifier.padding(horizontal = 3.dp),
+            )
             Column(modifier = Modifier.weight(1f)) {
-                Text(name, color = StudioColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, color = StudioColors.TextMuted, fontSize = 8.sp, maxLines = 1)
+                Text(
+                    text = name,
+                    color = if (selected) Color.White else StudioColors.TextPrimary,
+                    fontSize = 10.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    color = StudioColors.TextMuted,
+                    fontSize = 8.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            SmallActionPill("+ Sk", StudioColors.HamptonTerracotta, true, onClick = onAddChildSketch)
-            TrashActionButton(enabled = !locked, onClick = onDelete)
+            StudioIconAction(
+                icon = StudioIcon.PLUS,
+                active = false,
+                accent = StudioColors.HamptonTerracotta,
+                size = 12.dp,
+                onClick = onAddChildSketch,
+            )
+            TrashAction(enabled = !locked, onClick = onDelete)
         }
+
         if (selected) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (onEditAsset != null) {
-                    SmallActionPill("Edit Form", StudioColors.WarningAmber, true, onClick = onEditAsset)
+                    StudioCompactTile(
+                        icon = StudioIcon.SCULPT,
+                        label = "Edit",
+                        selected = true,
+                        accent = StudioColors.WarningAmber,
+                        onClick = onEditAsset,
+                    )
                 }
-                SmallActionPill(if (locked) "Unlock All" else "Lock All", StudioColors.WarningAmber, locked, onClick = onToggleLockAll)
-                SmallActionPill("▲", StudioColors.TextMuted, false, onClick = onMoveUp)
-                SmallActionPill("▼", StudioColors.TextMuted, false, onClick = onMoveDown)
+                StudioCompactTile(
+                    icon = if (locked) StudioIcon.LOCK_OPEN else StudioIcon.LOCK_CLOSED,
+                    label = if (locked) "Unlock" else "Lock All",
+                    selected = locked,
+                    accent = StudioColors.WarningAmber,
+                    onClick = onToggleLockAll,
+                )
+                StudioIconAction(StudioIcon.CHEVRON_UP, false, StudioColors.TextMuted, 11.dp, onClick = onMoveUp)
+                StudioIconAction(StudioIcon.CHEVRON_DOWN, false, StudioColors.TextMuted, 11.dp, onClick = onMoveDown)
             }
         }
     }
@@ -448,70 +541,78 @@ private fun ChildSketchPlaneRow(
     onDetach: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val activeAccent = if (flatEditing) StudioColors.HamptonViolet else StudioColors.HamptonTerracotta
+    val isActive = selected || flatEditing
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 14.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                when {
-                    flatEditing -> StudioColors.HamptonViolet.copy(alpha = 0.28f)
-                    selected -> StudioColors.HamptonTerracotta.copy(alpha = 0.22f)
-                    else -> StudioColors.PanelElevated
-                },
-            )
-            .border(
-                width = 1.dp,
-                color = when {
-                    flatEditing -> StudioColors.HamptonViolet
-                    selected -> StudioColors.HamptonTerracotta
-                    else -> StudioColors.PanelBorder
-                },
-                shape = RoundedCornerShape(8.dp),
-            )
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isActive) activeAccent.copy(alpha = 0.22f) else Color.Transparent)
+            .border(1.dp, if (isActive) activeAccent else Color.Transparent, RoundedCornerShape(10.dp))
             .combinedClickable(
                 onClick = onSelect,
                 onDoubleClick = onDoubleTapFlat,
             )
-            .padding(horizontal = 6.dp, vertical = 5.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            EyeToggleButton(child.visible, onToggleVisible)
-            LockToggleButton(child.locked, onToggleLocked)
+            EyeAction(child.visible, onToggleVisible)
+            LockAction(child.locked, onToggleLocked)
+            StudioVectorIcon(
+                icon = StudioIcon.FLAT_PLANE,
+                tint = if (isActive) Color.White else StudioColors.TextMuted,
+                size = 12.dp,
+                modifier = Modifier.padding(horizontal = 3.dp),
+            )
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(child.name, color = StudioColors.TextPrimary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    Text(
-                        text = child.anchorJointId,
-                        color = Color(0xFFC4B5FD),
-                        fontSize = 7.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(StudioColors.HamptonViolet.copy(alpha = 0.28f))
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                    )
-                }
-                Text("2× tap flat · ${child.planeStrokes.size} strokes", color = StudioColors.TextMuted, fontSize = 7.5.sp)
+                Text(
+                    text = child.name,
+                    color = if (isActive) Color.White else StudioColors.TextPrimary,
+                    fontSize = 9.5.sp,
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${child.anchorJointId} · ${child.planeStrokes.size}",
+                    color = StudioColors.TextMuted,
+                    fontSize = 8.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            TrashActionButton(enabled = !child.locked, onClick = onDelete)
+            TrashAction(enabled = !child.locked, onClick = onDelete)
         }
         if (selected) {
             Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SmallActionPill("← Top", StudioColors.ColEraseBlue, false, onClick = onDetach)
+                StudioCompactTile(
+                    icon = StudioIcon.OUTDENT,
+                    label = "Top",
+                    selected = false,
+                    accent = StudioColors.ColEraseBlue,
+                    onClick = onDetach,
+                )
                 parentAssets.filter { it.id != child.parentAssetId }.forEach { other ->
-                    SmallActionPill("↳ ${other.name}", StudioColors.HamptonViolet, false) {
-                        onMoveToParent(other.id)
-                    }
+                    StudioOptionChip(
+                        label = other.name,
+                        selected = false,
+                        accent = StudioColors.HamptonViolet,
+                        onClick = { onMoveToParent(other.id) },
+                    )
                 }
             }
         }
@@ -524,61 +625,86 @@ private fun AssetPartsHierarchyList(controller: StudioController) {
     for ((nd, depth) in ordered) {
         val isSel = controller.assetSelectedNodeId == nd.id
         val canDelete = nd.parentId != null && !nd.locked
-        val indentDp = (depth.coerceAtMost(5) * 11).dp
+        val indentDp = (depth.coerceAtMost(5) * 12).dp
+        val shapeIcon = when (nd.shape) {
+            com.inventionstudio.rig3d.HamptonVolumeType.BOX -> StudioIcon.FORM_BOX
+            com.inventionstudio.rig3d.HamptonVolumeType.CYLINDER -> StudioIcon.FORM_CYLINDER
+            com.inventionstudio.rig3d.HamptonVolumeType.EGG -> StudioIcon.FORM_EGG
+            com.inventionstudio.rig3d.HamptonVolumeType.NONE -> StudioIcon.FORM_JOINT
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = indentDp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (isSel) StudioColors.HamptonTerracotta.copy(alpha = 0.25f) else StudioColors.PanelElevated)
-                .border(1.dp, if (isSel) StudioColors.HamptonTerracotta else StudioColors.PanelBorder, RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (isSel) StudioColors.HamptonTerracotta.copy(alpha = 0.24f) else Color.Transparent)
+                .border(1.dp, if (isSel) StudioColors.HamptonTerracotta else Color.Transparent, RoundedCornerShape(10.dp))
                 .clickable { controller.selectAssetNode(nd.id) }
-                .padding(horizontal = 6.dp, vertical = 5.dp),
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                EyeToggleButton(nd.visible) { controller.toggleAssetNodeVisible(nd.id) }
-                LockToggleButton(nd.locked) { controller.toggleAssetNodeLocked(nd.id) }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = (if (depth > 0) "↳ " else "") + nd.name,
-                        color = if (nd.visible) StudioColors.TextPrimary else StudioColors.TextMuted,
-                        fontSize = 10.sp,
-                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = buildString {
-                            append(nd.shape.name)
-                            if (nd.locked) append(" · Locked")
-                            if (!nd.visible) append(" · Hidden")
-                        },
-                        color = if (nd.locked) StudioColors.WarningAmber else StudioColors.TextMuted,
-                        fontSize = 8.sp,
-                    )
-                }
-                TrashActionButton(enabled = canDelete) {
+                EyeAction(nd.visible) { controller.toggleAssetNodeVisible(nd.id) }
+                LockAction(nd.locked) { controller.toggleAssetNodeLocked(nd.id) }
+                StudioVectorIcon(
+                    icon = shapeIcon,
+                    tint = if (isSel) Color.White else StudioColors.TextMuted,
+                    size = 13.dp,
+                    modifier = Modifier.padding(horizontal = 3.dp),
+                )
+                Text(
+                    text = nd.name,
+                    color = when {
+                        !nd.visible -> StudioColors.TextMuted.copy(alpha = 0.55f)
+                        isSel -> Color.White
+                        else -> StudioColors.TextPrimary
+                    },
+                    fontSize = 10.sp,
+                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TrashAction(enabled = canDelete) {
                     controller.deleteAssetNodeById(nd.id)
                 }
             }
             if (isSel) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (nd.parentId != null) {
-                        SmallActionPill("→ Child", StudioColors.HamptonViolet, false) { controller.indentAssetNode(nd.id) }
-                        SmallActionPill("← Up", StudioColors.ColEraseBlue, false) { controller.unindentAssetNode(nd.id) }
+                        StudioCompactTile(
+                            icon = StudioIcon.INDENT,
+                            label = "Child",
+                            selected = false,
+                            accent = StudioColors.HamptonViolet,
+                            onClick = { controller.indentAssetNode(nd.id) },
+                        )
+                        StudioCompactTile(
+                            icon = StudioIcon.OUTDENT,
+                            label = "Up",
+                            selected = false,
+                            accent = StudioColors.ColEraseBlue,
+                            onClick = { controller.unindentAssetNode(nd.id) },
+                        )
                     }
-                    SmallActionPill(if (nd.locked) "Unlock Tree" else "Lock Tree", StudioColors.WarningAmber, nd.locked) {
-                        controller.toggleAssetSubtreeLocked(nd.id)
-                    }
+                    StudioCompactTile(
+                        icon = if (nd.locked) StudioIcon.LOCK_OPEN else StudioIcon.LOCK_CLOSED,
+                        label = if (nd.locked) "Unlock" else "Lock Tree",
+                        selected = nd.locked,
+                        accent = StudioColors.WarningAmber,
+                        onClick = { controller.toggleAssetSubtreeLocked(nd.id) },
+                    )
                 }
             }
         }
@@ -586,52 +712,42 @@ private fun AssetPartsHierarchyList(controller: StudioController) {
 }
 
 @Composable
-private fun EyeToggleButton(visible: Boolean, onClick: () -> Unit) {
+private fun EyeAction(visible: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
-            .background(if (visible) StudioColors.ColEraseBlue.copy(alpha = 0.25f) else StudioColors.StudioBg)
+            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(4.dp),
+            .padding(5.dp),
+        contentAlignment = Alignment.Center,
     ) {
         StudioVectorIcon(
             icon = if (visible) StudioIcon.EYE_OPEN else StudioIcon.EYE_CLOSED,
-            tint = if (visible) Color.White else Color(0xFF64748B),
+            tint = if (visible) StudioColors.TextMuted else StudioColors.TextMuted.copy(alpha = 0.42f),
             size = 12.dp,
         )
     }
 }
 
 @Composable
-private fun LockToggleButton(locked: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
-            .background(if (locked) StudioColors.WarningAmber.copy(alpha = 0.28f) else StudioColors.StudioBg)
-            .clickable(onClick = onClick)
-            .padding(4.dp),
-    ) {
-        StudioVectorIcon(
-            icon = if (locked) StudioIcon.LOCK_CLOSED else StudioIcon.LOCK_OPEN,
-            tint = if (locked) StudioColors.WarningAmber else Color(0xFF64748B),
-            size = 12.dp,
-        )
-    }
+private fun LockAction(locked: Boolean, onClick: () -> Unit) {
+    StudioIconAction(
+        icon = if (locked) StudioIcon.LOCK_CLOSED else StudioIcon.LOCK_OPEN,
+        active = locked,
+        accent = StudioColors.WarningAmber,
+        size = 12.dp,
+        enabled = true,
+        onClick = onClick,
+    )
 }
 
 @Composable
-private fun TrashActionButton(enabled: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
-            .background(if (enabled) StudioColors.HamptonRed.copy(alpha = 0.16f) else Color.Transparent)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(4.dp),
-    ) {
-        StudioVectorIcon(
-            icon = StudioIcon.TRASH,
-            tint = if (enabled) StudioColors.HamptonRed else Color(0xFF475569),
-            size = 12.dp,
-        )
-    }
+private fun TrashAction(enabled: Boolean, onClick: () -> Unit) {
+    StudioIconAction(
+        icon = StudioIcon.TRASH,
+        active = false,
+        accent = StudioColors.HamptonRed,
+        size = 12.dp,
+        enabled = enabled,
+        onClick = onClick,
+    )
 }
