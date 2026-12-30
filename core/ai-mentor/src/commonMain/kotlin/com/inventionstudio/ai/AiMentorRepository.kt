@@ -79,6 +79,8 @@ class GeminiAiMentorRepository(
     private val httpClient: HttpClient = createDefaultHttpClient(),
 ) : AiMentorRepository {
 
+    private var activeModelId: String = modelId
+
     private val json: Json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -166,7 +168,7 @@ class GeminiAiMentorRepository(
         val cleanJson = AiSanitizer.extractJsonFromModelText(modelText)
         val obj = json.parseToJsonElement(cleanJson).jsonObject
         val status = obj["status"]?.jsonPrimitive?.content ?: "ok"
-        "Connected to $modelId ($status)"
+        "Connected to $activeModelId ($status)"
     }
 
     internal fun buildGenerateContentRequestJson(
@@ -223,7 +225,9 @@ class GeminiAiMentorRepository(
                 "generationConfig",
                 buildJsonObject {
                     put("responseMimeType", "application/json")
-                    put("temperature", temperature)
+                    if (!activeModelId.startsWith("gemini-3") && !activeModelId.startsWith("gemini-4")) {
+                        put("temperature", temperature)
+                    }
                     if (responseSchema != null) {
                         put("responseSchema", responseSchema)
                     }
@@ -261,13 +265,25 @@ class GeminiAiMentorRepository(
             ?.takeIf { it.isNotEmpty() }
             ?: throw IllegalStateException("Gemini API key is not configured.")
 
-        val url = "$GEMINI_V1BETA_BASE/models/$modelId:generateContent?key=$apiKey"
-        val response = httpClient.post(url) {
-            contentType(ContentType.Application.Json)
-            setBody(requestBodyJson)
+        val candidates = buildList {
+            add(activeModelId)
+            for (fallback in FALLBACK_MODEL_IDS) {
+                if (fallback !in this) add(fallback)
+            }
         }
-        val responseText = response.bodyAsText()
-        if (!response.status.isSuccess()) {
+
+        var lastErrorMessage = "Unknown Gemini API error"
+        for (candidateModel in candidates) {
+            val url = "$GEMINI_V1BETA_BASE/models/$candidateModel:generateContent?key=$apiKey"
+            val response = httpClient.post(url) {
+                contentType(ContentType.Application.Json)
+                setBody(requestBodyJson)
+            }
+            val responseText = response.bodyAsText()
+            if (response.status.isSuccess()) {
+                activeModelId = candidateModel
+                return responseText
+            }
             val apiMsg = runCatching {
                 json.parseToJsonElement(responseText)
                     .jsonObject["error"]
@@ -276,11 +292,12 @@ class GeminiAiMentorRepository(
                     ?.jsonPrimitive
                     ?.content
             }.getOrNull()
-            throw IllegalStateException(
-                "Gemini HTTP ${response.status.value}: ${apiMsg ?: responseText.take(300)}",
-            )
+            lastErrorMessage = "Gemini HTTP ${response.status.value} ($candidateModel): ${apiMsg ?: responseText.take(300)}"
+            if (response.status.value != 404) {
+                throw IllegalStateException(lastErrorMessage)
+            }
         }
-        return responseText
+        throw IllegalStateException(lastErrorMessage)
     }
 
     private fun collectPayloadImages(payload: LayerExportPayload): List<String> = buildList {
@@ -302,7 +319,14 @@ class GeminiAiMentorRepository(
     }
 
     companion object {
-        const val DEFAULT_MODEL_ID: String = "gemini-2.5-flash"
+        const val DEFAULT_MODEL_ID: String = "gemini-3.8-flash"
+        val FALLBACK_MODEL_IDS: List<String> = listOf(
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-2.5-flash-lite",
+        )
         private const val GEMINI_V1BETA_BASE: String = "https://generativelanguage.googleapis.com/v1beta"
         private const val DEFAULT_TEMPERATURE: Double = 0.4
     }
