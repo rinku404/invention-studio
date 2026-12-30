@@ -59,6 +59,12 @@ sealed interface CanvasCommand {
         val previousStrokes: List<VectorStroke>,
     ) : CanvasCommand
 
+    data class ReplaceLayerStrokes(
+        val layerId: String,
+        val previousStrokes: List<VectorStroke>,
+        val newStrokes: List<VectorStroke>,
+    ) : CanvasCommand
+
     data class AddLayer(
         val layer: DrawingLayer,
         val index: Int,
@@ -184,6 +190,19 @@ class CanvasController(
         val layer = state.layers.firstOrNull { it.id == layerId } ?: return false
         if (layer.locked || layer.strokes.isEmpty()) return false
         executeCommand(CanvasCommand.ClearLayer(layerId = layerId, previousStrokes = layer.strokes))
+        return true
+    }
+
+    fun replaceLayerStrokes(layerId: String = state.activeLayerId, newStrokes: List<VectorStroke>): Boolean {
+        val layer = state.layers.firstOrNull { it.id == layerId } ?: return false
+        if (layer.locked) return false
+        executeCommand(
+            CanvasCommand.ReplaceLayerStrokes(
+                layerId = layerId,
+                previousStrokes = layer.strokes,
+                newStrokes = newStrokes,
+            ),
+        )
         return true
     }
 
@@ -445,6 +464,20 @@ class CanvasController(
                 )
             }
 
+            is CanvasCommand.ReplaceLayerStrokes -> {
+                val updatedLayers = current.layers.map { layer ->
+                    if (layer.id == command.layerId) layer.copy(strokes = command.newStrokes) else layer
+                }
+                current.copy(
+                    layers = updatedLayers,
+                    surfacePlan = current.surfacePlan.invalidatedForLayer(
+                        changedLayerId = command.layerId,
+                        layers = updatedLayers,
+                        activeLayerId = current.activeLayerId,
+                    ),
+                )
+            }
+
             is CanvasCommand.AddLayer -> {
                 val mutable = current.layers.toMutableList()
                 val idx = command.index.coerceIn(0, mutable.size)
@@ -569,6 +602,20 @@ class CanvasController(
             }
 
             is CanvasCommand.ClearLayer -> {
+                val updatedLayers = current.layers.map { layer ->
+                    if (layer.id == command.layerId) layer.copy(strokes = command.previousStrokes) else layer
+                }
+                current.copy(
+                    layers = updatedLayers,
+                    surfacePlan = current.surfacePlan.invalidatedForLayer(
+                        changedLayerId = command.layerId,
+                        layers = updatedLayers,
+                        activeLayerId = current.activeLayerId,
+                    ),
+                )
+            }
+
+            is CanvasCommand.ReplaceLayerStrokes -> {
                 val updatedLayers = current.layers.map { layer ->
                     if (layer.id == command.layerId) layer.copy(strokes = command.previousStrokes) else layer
                 }

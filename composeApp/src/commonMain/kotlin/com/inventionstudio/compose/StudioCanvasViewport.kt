@@ -451,7 +451,7 @@ fun StudioCanvasViewport(
                 if (showOverlay && wireframeLayer != null && wireframeLayer.visible) {
                     drawWireframeLayer(
                         scene = scene,
-                        alpha = if (activeStage == StudioStage.WIREFRAME) 0.92f else wireframeLayer.opacity.coerceIn(0.15f, 0.85f),
+                        alpha = if (activeStage != StudioStage.HAND_DRAW) 0.92f else 0.40f,
                         selectedJoint = if (activeStage != StudioStage.HAND_DRAW) selectedJoint else null,
                         showPlumbLine = controller.showPlumbLine,
                         showLandmarks = controller.showLandmarks,
@@ -463,7 +463,7 @@ fun StudioCanvasViewport(
                 if (showOverlay && formsLayer != null && formsLayer.visible) {
                     drawBaseFormsLayer(
                         scene = scene,
-                        alpha = if (activeStage == StudioStage.FORMS) 0.90f else formsLayer.opacity.coerceIn(0.15f, 0.85f),
+                        alpha = if (activeStage != StudioStage.HAND_DRAW) 0.72f else 0.34f,
                         showTerminator = controller.showLightTerminator,
                     )
                 }

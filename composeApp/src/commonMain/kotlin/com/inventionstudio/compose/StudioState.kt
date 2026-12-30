@@ -155,12 +155,13 @@ class StudioController(
 
     var selectedJoint by mutableStateOf<JointId?>(null)
     var isOrbitPeeking by mutableStateOf(false)
-    var showPlumbLine by mutableStateOf(true)
-    var showLandmarks by mutableStateOf(true)
-    var showLightTerminator by mutableStateOf(true)
+    var showPlumbLine by mutableStateOf(false)
+    var showLandmarks by mutableStateOf(false)
+    var showLightTerminator by mutableStateOf(false)
     var showUnderdrawingAndAi by mutableStateOf(true)
     var redlineOpacity by mutableFloatStateOf(0.85f)
     var scaffoldingLevel by mutableStateOf(ScaffoldingLevel.REDLINE)
+    private var capturedSketchAnchors: Map<JointId, Vec2>? = null
 
     var activePrompt by mutableStateOf<InventionPromptCard?>(null)
         private set
@@ -396,6 +397,72 @@ class StudioController(
         showToast("Pose Reset")
     }
 
+    fun selectPenMode() {
+        stage = StudioStage.HAND_DRAW
+        selectedJoint = null
+        if (canvasController.state.isEraserActive) {
+            canvasController.toggleEraser()
+        }
+        canvasController.selectBrush(BrushPreset.COL_ERASE_BLUE)
+    }
+
+    fun selectEraserMode() {
+        stage = StudioStage.HAND_DRAW
+        selectedJoint = null
+        if (!canvasController.state.isEraserActive) {
+            canvasController.toggleEraser()
+        }
+    }
+
+    fun selectAdjustOverlayMode() {
+        stage = StudioStage.WIREFRAME
+        ensureRigLayerVisible("wireframe_3d")
+        ensureRigLayerVisible("base_forms_3d")
+        showUnderdrawingAndAi = true
+    }
+
+    fun hasHandStrokes(): Boolean =
+        canvasController.state.layers.any { it.kind == LayerKind.HAND_DRAWN && it.strokes.isNotEmpty() }
+
+    fun clearActiveDrawing() {
+        val active = canvasController.activeLayer() ?: return
+        if (canvasController.clearLayer(active.id)) {
+            capturedSketchAnchors = null
+            recomputeGestureTelemetry()
+            showToast("Sketch cleared")
+        }
+    }
+
+    fun morphDrawingToOverlay() {
+        val targetLayer = canvasController.activeLayer()?.takeIf { it.kind == LayerKind.HAND_DRAWN && it.strokes.isNotEmpty() }
+            ?: canvasController.state.layers.firstOrNull { it.kind == LayerKind.HAND_DRAWN && it.strokes.isNotEmpty() }
+
+        if (targetLayer == null) {
+            showToast("Draw a sketch first", 1600L)
+            return
+        }
+
+        val w = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH.toFloat()
+        val h = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT.toFloat()
+        val targetAnchors = StrokeProportionMorpher.extractJointMap(projectedScene)
+        val sourceAnchors = capturedSketchAnchors
+            ?: StrokeProportionMorpher.inferSketchAnchorsFromStrokes(targetLayer.strokes, w, h, targetAnchors)
+
+        val morphed = StrokeProportionMorpher.morphStrokes(
+            strokes = targetLayer.strokes,
+            srcAnchors = sourceAnchors,
+            dstAnchors = targetAnchors,
+            canvasWidth = w,
+            canvasHeight = h,
+            idSuffix = currentEpochMs().toString(),
+        )
+        if (canvasController.replaceLayerStrokes(targetLayer.id, morphed)) {
+            capturedSketchAnchors = targetAnchors
+            recomputeGestureTelemetry()
+            showToast("Morphed to ${activeBlueprint.name}!", 1600L)
+        }
+    }
+
     fun addCompletedStroke(buffer: MutableStrokeBuffer) {
         if (buffer.size <= 0) return
         val state = canvasController.state
@@ -412,6 +479,9 @@ class StudioController(
             opacity = state.activeBrush.opacity,
         )
         if (canvasController.addStroke(stroke)) {
+            if (capturedSketchAnchors == null) {
+                capturedSketchAnchors = StrokeProportionMorpher.extractJointMap(projectedScene)
+            }
             if (layer.role == HamptonRole.GESTURE || layer.role == HamptonRole.ANATOMY_GESTURE) {
                 recomputeGestureTelemetry()
             }
@@ -511,7 +581,27 @@ class StudioController(
                 }
 
                 if (gestureLayer == null) {
-                    showToast("Draw a Gesture stroke first", 1800L)
+                    showToast("Draw a sketch first", 1800L)
+                    return@launch
+                }
+
+                if (isUsingOfflineMock()) {
+                    // Instant pure-Kotlin on-device 3D-constrained pose fit from your actual strokes!
+                    val fittedPose = SketchPoseFitter.fitPoseToStrokes(
+                        blueprint = activeBlueprint,
+                        currentPose = pose,
+                        strokes = gestureLayer.strokes,
+                        canvasWidth = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH.toFloat(),
+                        canvasHeight = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT.toFloat(),
+                        viewportAspect = viewportAspect,
+                    )
+                    pose = fittedPose
+                    selectedJoint = null
+                    refreshRigAndScene()
+                    capturedSketchAnchors = StrokeProportionMorpher.extractJointMap(projectedScene)
+                    ensureRigLayerVisible("wireframe_3d")
+                    ensureRigLayerVisible("base_forms_3d")
+                    showToast("Overlay fitted to sketch!", 1800L)
                     return@launch
                 }
 
@@ -543,10 +633,24 @@ class StudioController(
                     syncLightAnglesFromPose(pose.lightDirection)
                     selectedJoint = null
                     refreshRigAndScene()
+                    capturedSketchAnchors = StrokeProportionMorpher.extractJointMap(projectedScene)
                     ensureRigLayerVisible("wireframe_3d")
-                    showToast("Wireframe fitted!", 1800L)
+                    ensureRigLayerVisible("base_forms_3d")
+                    showToast("Overlay fitted by Gemini!", 1800L)
                 }.onFailure { err ->
-                    showToast("Fit error: ${err.message ?: "Unknown"}", 2500L)
+                    // Graceful fallback to instant on-device fit if network/API fails
+                    pose = SketchPoseFitter.fitPoseToStrokes(
+                        blueprint = activeBlueprint,
+                        currentPose = pose,
+                        strokes = gestureLayer.strokes,
+                        canvasWidth = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH.toFloat(),
+                        canvasHeight = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT.toFloat(),
+                        viewportAspect = viewportAspect,
+                    )
+                    selectedJoint = null
+                    refreshRigAndScene()
+                    capturedSketchAnchors = StrokeProportionMorpher.extractJointMap(projectedScene)
+                    showToast("Fitted locally (${err.message?.take(32) ?: "offline"})", 2200L)
                 }
             } finally {
                 isAiBusy = false
