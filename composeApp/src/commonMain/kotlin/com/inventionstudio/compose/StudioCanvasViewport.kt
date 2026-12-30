@@ -2,25 +2,17 @@ package com.inventionstudio.compose
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -41,7 +33,6 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inventionstudio.canvas.BrushPreset
 import com.inventionstudio.canvas.MutableStrokeBuffer
@@ -49,16 +40,17 @@ import com.inventionstudio.canvas.PackedRibbonBuffer
 import com.inventionstudio.canvas.StrokeSmoother
 import com.inventionstudio.canvas.ThreeSurfacePoolPlan
 import com.inventionstudio.canvas.VectorStroke
-import com.inventionstudio.rig3d.DEG_TO_RAD
+import com.inventionstudio.rig3d.CustomFormKinematics
+import com.inventionstudio.rig3d.CustomFormNode
+import com.inventionstudio.rig3d.EulerAngles
 import com.inventionstudio.rig3d.JointId
+import com.inventionstudio.rig3d.JointWorldFrame
 import com.inventionstudio.rig3d.OrbitCamera
 import com.inventionstudio.rig3d.ProjectedRigScene
-import com.inventionstudio.rig3d.RAD_TO_DEG
 import com.inventionstudio.rig3d.Vec2
 import com.inventionstudio.rig3d.Vec3
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
@@ -69,47 +61,20 @@ private const val PAPER_W = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH.toFloat()
 private const val PAPER_H = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT.toFloat()
 private const val PAPER_ASPECT = PAPER_W / PAPER_H
 
-private enum class ActiveDragMode {
+private enum class CanvasDragAction {
     NONE,
-    DRAW_STROKE,
-    ERASE_STROKE,
-    DRAG_JOINT,
-    ADJUST_JOINT_DEPTH,
-    ORBIT_CAMERA,
-    PAN_CAMERA,
-    PAN_LAYER,
-    ROTATE_LAYER,
-}
-
-private data class ViewportTransform(
-    val viewWidth: Float,
-    val viewHeight: Float,
-    val fitScale: Float,
-    val totalScale: Float,
-    val pan: Offset,
-    val rotationDeg: Float,
-) {
-    fun screenToCanvas(screen: Offset): Offset {
-        val cx = viewWidth * 0.5f + pan.x
-        val cy = viewHeight * 0.5f + pan.y
-        val dx = screen.x - cx
-        val dy = screen.y - cy
-        val rad = -rotationDeg * DEG_TO_RAD
-        val cosR = cos(rad)
-        val sinR = sin(rad)
-        val rx = dx * cosR - dy * sinR
-        val ry = dx * sinR + dy * cosR
-        val invScale = if (totalScale > 1e-4f) 1f / totalScale else 1f
-        return Offset(
-            x = rx * invScale + PAPER_W * 0.5f,
-            y = ry * invScale + PAPER_H * 0.5f,
-        )
-    }
-
-    fun canvasToNormalized(canvasPt: Offset): Vec2 = Vec2(
-        x = (canvasPt.x / PAPER_W).coerceIn(-0.5f, 1.5f),
-        y = (canvasPt.y / PAPER_H).coerceIn(-0.5f, 1.5f),
-    )
+    FINGER_ORBIT_VIEW,
+    DRAW_2D_STROKE,
+    DRAW_PLANE_STROKE,
+    ERASE_2D,
+    ERASE_PLANE,
+    DRAG_IK_JOINT,
+    ADJUST_IK_DEPTH,
+    DRAG_GIZMO,
+    ASSET_SCULPT_HANDLE,
+    ASSET_MOVE_NODE,
+    ASSET_ROTATE_NODE,
+    ASSET_BEND_NODE,
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -119,30 +84,42 @@ fun StudioCanvasViewport(
     modifier: Modifier = Modifier,
 ) {
     val textMeasurer = rememberTextMeasurer()
-
     var viewportSize by remember { mutableStateOf(IntSize(2000, 1200)) }
-    var userZoom by remember { mutableFloatStateOf(1f) }
-    var userPan by remember { mutableStateOf(Offset.Zero) }
-    var userRotationDeg by remember { mutableFloatStateOf(0f) }
 
     val liveStrokeBuffer = remember { MutableStrokeBuffer(256) }
     val liveRibbonBuffer = remember { PackedRibbonBuffer(512) }
     val staticRibbonBuffer = remember { PackedRibbonBuffer(512) }
     val cachedRibbons = remember { HashMap<String, Path>(256) }
-    var liveStrokeTick by remember { mutableIntStateOf(0) }
+    val livePlaneUs = remember { ArrayList<Float>(128) }
+    val livePlaneVs = remember { ArrayList<Float>(128) }
+    val livePlanePs = remember { ArrayList<Float>(128) }
+    val frameHitTargets = remember { ArrayList<CanvasGizmoHitTarget>(32) }
+    val assetJointHits = remember { ArrayList<CanvasGizmoHitTarget>(32) }
+    val pickableBodyJointHits = remember { ArrayList<CanvasGizmoHitTarget>(32) }
+
+    var liveTick by remember { mutableIntStateOf(0) }
     var eraserCursorCanvas by remember { mutableStateOf<Offset?>(null) }
 
     val fitScale = remember(viewportSize) {
         val w = viewportSize.width.toFloat().coerceAtLeast(100f)
         val h = viewportSize.height.toFloat().coerceAtLeast(100f)
-        min(w / PAPER_W, h / PAPER_H) * 0.94f
+        min(w / PAPER_W, h / PAPER_H) * 0.96f
     }
 
-    val toolMode = controller.toolMode
-    val stylusOnly = controller.stylusOnlyMode
-    val selectedJoint = controller.selectedJoint
-    val activeCharLayer = controller.targetCharacterLayer()
-    val resolvedLayers = LayerTreeOps.flattenVisibleForRender(controller.layerTree)
+    fun screenToCanvas(screen: Offset): Offset {
+        val vw = viewportSize.width.toFloat().coerceAtLeast(100f)
+        val vh = viewportSize.height.toFloat().coerceAtLeast(100f)
+        val inv = 1f / fitScale.coerceAtLeast(0.15f)
+        return Offset(
+            x = (screen.x - vw * 0.5f) * inv + PAPER_W * 0.5f,
+            y = (screen.y - vh * 0.5f) * inv + PAPER_H * 0.5f,
+        )
+    }
+
+    fun canvasToNorm(c: Offset): Vec2 = Vec2(
+        x = (c.x / PAPER_W).coerceIn(-0.5f, 1.5f),
+        y = (c.y / PAPER_H).coerceIn(-0.5f, 1.5f),
+    )
 
     Box(
         modifier = modifier
@@ -156,41 +133,54 @@ fun StudioCanvasViewport(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(controller, toolMode, stylusOnly, viewportSize, controller.activeItemId) {
+                .pointerInput(
+                    controller,
+                    controller.screenMode,
+                    controller.sceneTool,
+                    controller.assetTool,
+                    controller.activeItemId,
+                    controller.pickingJointForSketchId,
+                    controller.stylusOnlyMode,
+                    viewportSize,
+                ) {
                     awaitEachGesture {
-                        var dragMode = ActiveDragMode.NONE
-                        var lastScreenPos = Offset.Zero
+                        var action = CanvasDragAction.NONE
                         var activePointerId: Long? = null
+                        var lastScreenPos = Offset.Zero
+                        var activeSculptHandle: SculptHandleKind? = null
+                        var activeAssetNodeId: String? = null
+                        var activePlaneSketchId: String? = null
+
                         var prevCentroid: Offset? = null
                         var prevSpan: Float? = null
-                        var prevAngle: Float? = null
 
                         while (true) {
                             val event = awaitPointerEvent()
                             val changes = event.changes
                             val pressed = changes.filter { it.pressed }
 
+                            // Mouse wheel always zooms the single clean view!
                             if (event.type == PointerEventType.Scroll) {
-                                val scrollY = changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                                if (scrollY != 0f) {
-                                    val factor = if (scrollY < 0f) 1.1f else 0.9f
-                                    when (toolMode) {
-                                        StudioToolMode.ORBIT -> controller.zoomWholeScene(factor)
-                                        StudioToolMode.TRANSFORM -> controller.scaleActiveLayer(factor)
-                                        else -> userZoom = (userZoom * factor).coerceIn(0.45f, 4.5f)
-                                    }
+                                val sy = changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                if (sy != 0f) {
+                                    controller.zoomActiveView(if (sy < 0f) 1.12f else 0.89f)
                                     changes.forEach { it.consume() }
                                 }
                                 if (pressed.isEmpty()) break
                                 continue
                             }
 
+                            // 2-FINGER GESTURES: Parallel Slide = Pan View · Pinch = Zoom View (ONLY View!)
                             if (pressed.size >= 2) {
-                                if (dragMode == ActiveDragMode.DRAW_STROKE) {
+                                if (action == CanvasDragAction.DRAW_2D_STROKE) {
                                     liveStrokeBuffer.clear()
-                                    liveStrokeTick++
+                                    liveTick++
                                 }
-                                dragMode = ActiveDragMode.NONE
+                                if (action == CanvasDragAction.DRAW_PLANE_STROKE) {
+                                    livePlaneUs.clear(); livePlaneVs.clear(); livePlanePs.clear()
+                                    liveTick++
+                                }
+                                action = CanvasDragAction.NONE
                                 activePointerId = null
                                 eraserCursorCanvas = null
 
@@ -198,62 +188,40 @@ fun StudioCanvasViewport(
                                 val p1 = pressed[1].position
                                 val centroid = (p0 + p1) * 0.5f
                                 val span = hypot(p1.x - p0.x, p1.y - p0.y).coerceAtLeast(10f)
-                                val angle = atan2(p1.y - p0.y, p1.x - p0.x) * RAD_TO_DEG
 
                                 val pc = prevCentroid
                                 val ps = prevSpan
-                                val pa = prevAngle
-                                if (pc != null && ps != null && pa != null) {
+                                if (pc != null && ps != null) {
                                     val panDelta = centroid - pc
                                     val zoomRatio = (span / ps).coerceIn(0.5f, 2.0f)
-                                    var angleDelta = angle - pa
-                                    while (angleDelta > 180f) angleDelta -= 360f
-                                    while (angleDelta < -180f) angleDelta += 360f
-
-                                    val invTotalScale = 1f / (fitScale * userZoom).coerceAtLeast(0.15f)
-                                    when (toolMode) {
-                                        StudioToolMode.ORBIT -> {
-                                            controller.panWholeScene(
-                                                deltaCanvasX = panDelta.x * invTotalScale,
-                                                deltaCanvasY = panDelta.y * invTotalScale,
-                                                canvasW = PAPER_W,
-                                                canvasH = PAPER_H,
-                                            )
-                                            controller.zoomWholeScene(zoomRatio)
-                                        }
-                                        StudioToolMode.TRANSFORM -> {
-                                            controller.panActiveLayer(
-                                                deltaCanvasX = panDelta.x * invTotalScale,
-                                                deltaCanvasY = panDelta.y * invTotalScale,
-                                                canvasW = PAPER_W,
-                                                canvasH = PAPER_H,
-                                            )
-                                            controller.scaleActiveLayer(zoomRatio)
-                                        }
-                                        else -> {
-                                            userPan += panDelta
-                                            userZoom = (userZoom * zoomRatio).coerceIn(0.45f, 4.5f)
-                                            userRotationDeg = (userRotationDeg + angleDelta) % 360f
-                                        }
-                                    }
+                                    val invScale = 1f / fitScale.coerceAtLeast(0.15f)
+                                    controller.panActiveView(panDelta.x * invScale, panDelta.y * invScale, PAPER_W, PAPER_H)
+                                    controller.zoomActiveView(zoomRatio)
                                 }
-
                                 prevCentroid = centroid
                                 prevSpan = span
-                                prevAngle = angle
                                 pressed.forEach { it.consume() }
                                 continue
                             } else {
                                 prevCentroid = null
                                 prevSpan = null
-                                prevAngle = null
                             }
 
                             if (pressed.isEmpty()) {
-                                if (dragMode == ActiveDragMode.DRAW_STROKE && liveStrokeBuffer.size > 0) {
+                                if (action == CanvasDragAction.DRAW_2D_STROKE && liveStrokeBuffer.size > 0) {
                                     controller.addCompletedStroke(liveStrokeBuffer)
                                     liveStrokeBuffer.clear()
-                                    liveStrokeTick++
+                                    liveTick++
+                                }
+                                if (action == CanvasDragAction.DRAW_PLANE_STROKE && livePlaneUs.isNotEmpty() && activePlaneSketchId != null) {
+                                    controller.addPlaneStrokeUV(
+                                        sketchId = activePlaneSketchId,
+                                        us = livePlaneUs.toFloatArray(),
+                                        vs = livePlaneVs.toFloatArray(),
+                                        pressures = livePlanePs.toFloatArray(),
+                                    )
+                                    livePlaneUs.clear(); livePlaneVs.clear(); livePlanePs.clear()
+                                    liveTick++
                                 }
                                 eraserCursorCanvas = null
                                 break
@@ -261,317 +229,296 @@ fun StudioCanvasViewport(
 
                             val change = if (activePointerId != null) {
                                 pressed.firstOrNull { it.id.value == activePointerId } ?: pressed.first()
-                            } else {
-                                pressed.first()
-                            }
+                            } else pressed.first()
 
-                            val isStylusOrEraser = change.type == PointerType.Stylus || change.type == PointerType.Eraser
-                            val isFingerTouch = change.type == PointerType.Touch
-                            val allowSingleFingerInMode = toolMode == StudioToolMode.ORBIT || toolMode == StudioToolMode.TRANSFORM
-                            if (stylusOnly && !isStylusOrEraser && !allowSingleFingerInMode) {
-                                continue
-                            }
+                            val isTouchFinger = change.type == PointerType.Touch
+                            val isStylusOrDesktopMouse = !isTouchFinger
 
-                            val currentTransform = ViewportTransform(
-                                viewWidth = viewportSize.width.toFloat().coerceAtLeast(100f),
-                                viewHeight = viewportSize.height.toFloat().coerceAtLeast(100f),
-                                fitScale = fitScale,
-                                totalScale = fitScale * userZoom,
-                                pan = userPan,
-                                rotationDeg = userRotationDeg,
-                            )
-
-                            if (dragMode == ActiveDragMode.NONE) {
+                            // STRICT FINGER vs S-PEN SEPARATION:
+                            // When stylusOnlyMode is ON, 1-finger touch ALWAYS rotates My View (never alters transforms/draws)!
+                            if (action == CanvasDragAction.NONE) {
                                 activePointerId = change.id.value
                                 lastScreenPos = change.position
-                                val canvasPos = currentTransform.screenToCanvas(change.position)
+                                val canvasPos = screenToCanvas(change.position)
 
-                                dragMode = when {
-                                    toolMode == StudioToolMode.ORBIT -> {
-                                        // Fingers move/pan camera; S-Pen (or mouse) rotates camera!
-                                        if (isFingerTouch) ActiveDragMode.PAN_CAMERA else ActiveDragMode.ORBIT_CAMERA
+                                if (controller.stylusOnlyMode && isTouchFinger) {
+                                    action = CanvasDragAction.FINGER_ORBIT_VIEW
+                                    change.consume()
+                                    continue
+                                }
+
+                                // S-Pen (or Desktop Mouse) interaction routing:
+                                if (controller.screenMode == EditorScreenMode.ASSET_EDITOR) {
+                                    action = beginAssetEditorDrag(
+                                        controller = controller,
+                                        canvasPos = canvasPos,
+                                        sculptTargets = frameHitTargets,
+                                        jointTargets = assetJointHits,
+                                        onPickedSculpt = { activeSculptHandle = it },
+                                        onPickedNode = { activeAssetNodeId = it },
+                                    )
+                                    change.consume()
+                                    continue
+                                }
+
+                                // SCENE STUDIO S-Pen routing:
+                                // 1. 🎯 Pick Part on Body mode!
+                                val pickSketchId = controller.pickingJointForSketchId
+                                if (pickSketchId != null) {
+                                    val hit = pickableBodyJointHits.minByOrNull {
+                                        hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y)
+                                    }
+                                    if (hit != null && hit.jointId != null && hypot(canvasPos.x - hit.canvasPos.x, canvasPos.y - hit.canvasPos.y) <= hit.hitRadiusPx * 1.35f) {
+                                        controller.assignSketchAnchorJoint(pickSketchId, hit.jointId)
+                                    }
+                                    change.consume()
+                                    break
+                                }
+
+                                val tool = controller.sceneTool
+                                val actItem = controller.activeItem()
+
+                                action = when {
+                                    tool == SceneToolMode.NONE -> {
+                                        if (isStylusOrDesktopMouse) CanvasDragAction.FINGER_ORBIT_VIEW else CanvasDragAction.NONE
                                     }
 
-                                    toolMode == StudioToolMode.TRANSFORM -> {
-                                        controller.pushUndoCheckpointForRigDrag()
-                                        // Fingers move/scale layer; S-Pen (or mouse) rotates layer!
-                                        if (isFingerTouch) ActiveDragMode.PAN_LAYER else ActiveDragMode.ROTATE_LAYER
+                                    tool == SceneToolMode.MOVE || tool == SceneToolMode.ROTATE || tool == SceneToolMode.SCALE -> {
+                                        controller.pushUndoCheckpoint()
+                                        val hit = frameHitTargets.firstOrNull {
+                                            hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y) <= it.hitRadiusPx * 1.35f
+                                        }
+                                        if (hit?.axis != null) {
+                                            controller.activeTransformAxis = hit.axis
+                                        }
+                                        CanvasDragAction.DRAG_GIZMO
                                     }
 
-                                    toolMode == StudioToolMode.ADJUST -> {
+                                    tool == SceneToolMode.ADJUST -> {
                                         val charLayer = controller.targetCharacterLayer()
                                         val scene = charLayer?.let { controller.scenesByCharId[it.id] }
-                                        if (scene == null || charLayer == null) {
-                                            ActiveDragMode.NONE
-                                        } else {
-                                            controller.pushUndoCheckpointForRigDrag()
-                                            val unscaledCanvasPos = unscaleAroundCharacterPivot(canvasPos, scene, charLayer.scale)
-                                            when (
-                                                val hit = findHitJoint(
-                                                    scene = scene,
-                                                    canvasPos = unscaledCanvasPos,
-                                                    selectedJoint = controller.selectedJoint,
-                                                    transform = currentTransform,
-                                                )
-                                            ) {
-                                                is HitResult.DepthRing -> ActiveDragMode.ADJUST_JOINT_DEPTH
-                                                is HitResult.Joint -> {
-                                                    controller.selectJoint(hit.jointId)
-                                                    ActiveDragMode.DRAG_JOINT
+                                        if (charLayer != null && scene != null) {
+                                            controller.pushUndoCheckpoint()
+                                            val unscaled = unscaleAroundCharacterPivot(canvasPos, scene, charLayer.scale)
+                                            when (val hit = findHitIkJoint(scene, unscaled, controller.selectedJoint, fitScale)) {
+                                                is IkHit.DepthRing -> CanvasDragAction.ADJUST_IK_DEPTH
+                                                is IkHit.Joint -> {
+                                                    controller.selectedJoint = hit.jointId
+                                                    CanvasDragAction.DRAG_IK_JOINT
                                                 }
-                                                HitResult.None -> {
-                                                    controller.selectJoint(null)
-                                                    ActiveDragMode.ORBIT_CAMERA
+                                                IkHit.None -> {
+                                                    controller.selectedJoint = null
+                                                    CanvasDragAction.FINGER_ORBIT_VIEW
                                                 }
                                             }
+                                        } else {
+                                            CanvasDragAction.FINGER_ORBIT_VIEW
                                         }
                                     }
 
-                                    change.type == PointerType.Eraser || toolMode == StudioToolMode.ERASER -> {
+                                    change.type == PointerType.Eraser || tool == SceneToolMode.ERASER -> {
                                         eraserCursorCanvas = canvasPos
-                                        controller.eraseAt(canvasPos.x, canvasPos.y)
-                                        ActiveDragMode.ERASE_STROKE
+                                        if (actItem is ChildSketchPlaneItem) {
+                                            activePlaneSketchId = actItem.id
+                                            val pf = controller.resolveSketchPlaneFrame(actItem)
+                                            val uv = pf?.let { SketchPlaneEngine.screenToPlaneUV(canvasToNorm(canvasPos), it, controller.viewCamera.toOrbitCamera(PAPER_ASPECT)) }
+                                            if (uv != null) controller.erasePlaneStrokeAtUV(actItem.id, uv.x, uv.y)
+                                            CanvasDragAction.ERASE_PLANE
+                                        } else {
+                                            controller.eraseAt(canvasPos.x, canvasPos.y)
+                                            CanvasDragAction.ERASE_2D
+                                        }
                                     }
 
-                                    else -> {
-                                        liveStrokeBuffer.clear()
-                                        val p = resolvePressure(change.pressure, change.type)
-                                        liveStrokeBuffer.append(
-                                            x = canvasPos.x,
-                                            y = canvasPos.y,
-                                            pressure = p,
-                                            tilt = 0f,
-                                            timestampMs = change.uptimeMillis,
-                                        )
-                                        liveStrokeTick++
-                                        ActiveDragMode.DRAW_STROKE
+                                    tool == SceneToolMode.PEN -> {
+                                        if (actItem is ChildSketchPlaneItem) {
+                                            activePlaneSketchId = actItem.id
+                                            livePlaneUs.clear(); livePlaneVs.clear(); livePlanePs.clear()
+                                            val pf = controller.resolveSketchPlaneFrame(actItem)
+                                            val uv = pf?.let { SketchPlaneEngine.screenToPlaneUV(canvasToNorm(canvasPos), it, controller.viewCamera.toOrbitCamera(PAPER_ASPECT)) }
+                                            if (uv != null) {
+                                                livePlaneUs.add(uv.x)
+                                                livePlaneVs.add(uv.y)
+                                                livePlanePs.add(resolvePressure(change.pressure, change.type))
+                                                liveTick++
+                                                CanvasDragAction.DRAW_PLANE_STROKE
+                                            } else {
+                                                CanvasDragAction.NONE
+                                            }
+                                        } else {
+                                            liveStrokeBuffer.clear()
+                                            liveStrokeBuffer.append(canvasPos.x, canvasPos.y, resolvePressure(change.pressure, change.type), 0f, change.uptimeMillis)
+                                            liveTick++
+                                            CanvasDragAction.DRAW_2D_STROKE
+                                        }
                                     }
+
+                                    else -> CanvasDragAction.NONE
                                 }
                                 change.consume()
                                 continue
                             }
 
-                            when (dragMode) {
-                                ActiveDragMode.ORBIT_CAMERA -> {
-                                    val delta = change.position - lastScreenPos
-                                    lastScreenPos = change.position
-                                    controller.orbitActiveCharacterCamera(
-                                        deltaYawDeg = -delta.x * 0.28f,
-                                        deltaPitchDeg = delta.y * 0.24f,
+                            // ---- ACTIVE DRAG CONTINUATION ----
+                            val deltaScreen = change.position - lastScreenPos
+                            lastScreenPos = change.position
+                            val invFit = 1f / fitScale.coerceAtLeast(0.15f)
+                            val dxCanvas = deltaScreen.x * invFit
+                            val dyCanvas = deltaScreen.y * invFit
+
+                            when (action) {
+                                CanvasDragAction.FINGER_ORBIT_VIEW -> {
+                                    controller.orbitActiveView(
+                                        deltaYawDeg = -deltaScreen.x * 0.30f,
+                                        deltaPitchDeg = deltaScreen.y * 0.25f,
                                     )
-                                    change.consume()
                                 }
 
-                                ActiveDragMode.PAN_CAMERA -> {
-                                    val delta = change.position - lastScreenPos
-                                    lastScreenPos = change.position
-                                    val invTotalScale = 1f / currentTransform.totalScale.coerceAtLeast(0.15f)
-                                    controller.panWholeScene(
-                                        deltaCanvasX = delta.x * invTotalScale,
-                                        deltaCanvasY = delta.y * invTotalScale,
-                                        canvasW = PAPER_W,
-                                        canvasH = PAPER_H,
-                                    )
-                                    change.consume()
+                                CanvasDragAction.DRAG_GIZMO -> {
+                                    controller.dragActiveItemByGizmo(dxCanvas, dyCanvas, PAPER_W, PAPER_H)
                                 }
 
-                                ActiveDragMode.PAN_LAYER -> {
-                                    val delta = change.position - lastScreenPos
-                                    lastScreenPos = change.position
-                                    val invTotalScale = 1f / currentTransform.totalScale.coerceAtLeast(0.15f)
-                                    controller.panActiveLayer(
-                                        deltaCanvasX = delta.x * invTotalScale,
-                                        deltaCanvasY = delta.y * invTotalScale,
-                                        canvasW = PAPER_W,
-                                        canvasH = PAPER_H,
-                                    )
-                                    change.consume()
-                                }
-
-                                ActiveDragMode.ROTATE_LAYER -> {
-                                    val delta = change.position - lastScreenPos
-                                    lastScreenPos = change.position
-                                    controller.rotateActiveLayer(
-                                        deltaXDeg = delta.x * 0.35f,
-                                        deltaYDeg = delta.y * 0.28f,
-                                    )
-                                    change.consume()
-                                }
-
-                                ActiveDragMode.DRAG_JOINT -> {
-                                    val canvasPos = currentTransform.screenToCanvas(change.position)
+                                CanvasDragAction.DRAG_IK_JOINT -> {
+                                    val cPos = screenToCanvas(change.position)
                                     val charLayer = controller.targetCharacterLayer()
                                     val scene = charLayer?.let { controller.scenesByCharId[it.id] }
                                     val mapped = if (charLayer != null && scene != null) {
-                                        unscaleAroundCharacterPivot(canvasPos, scene, charLayer.scale)
-                                    } else {
-                                        canvasPos
-                                    }
-                                    controller.dragSelectedJoint(currentTransform.canvasToNormalized(mapped), PAPER_ASPECT)
-                                    lastScreenPos = change.position
-                                    change.consume()
+                                        unscaleAroundCharacterPivot(cPos, scene, charLayer.scale)
+                                    } else cPos
+                                    controller.dragSelectedJoint(canvasToNorm(mapped), PAPER_ASPECT)
                                 }
 
-                                ActiveDragMode.ADJUST_JOINT_DEPTH -> {
-                                    val deltaY = change.position.y - lastScreenPos.y
-                                    lastScreenPos = change.position
-                                    controller.adjustSelectedJointDepth(deltaDepth = -deltaY * 0.025f, viewportAspect = PAPER_ASPECT)
-                                    change.consume()
+                                CanvasDragAction.ADJUST_IK_DEPTH -> {
+                                    controller.adjustSelectedJointDepth(-deltaScreen.y * 0.025f, PAPER_ASPECT)
                                 }
 
-                                ActiveDragMode.ERASE_STROKE -> {
-                                    val canvasPos = currentTransform.screenToCanvas(change.position)
-                                    eraserCursorCanvas = canvasPos
-                                    controller.eraseAt(canvasPos.x, canvasPos.y)
-                                    lastScreenPos = change.position
-                                    change.consume()
-                                }
-
-                                ActiveDragMode.DRAW_STROKE -> {
-                                    for (hist in change.historical) {
-                                        val hCanvas = currentTransform.screenToCanvas(hist.position)
-                                        val hp = resolvePressure(change.pressure, change.type)
-                                        liveStrokeBuffer.append(
-                                            x = hCanvas.x,
-                                            y = hCanvas.y,
-                                            pressure = hp,
-                                            tilt = 0f,
-                                            timestampMs = hist.uptimeMillis,
-                                        )
-                                    }
-                                    val canvasPos = currentTransform.screenToCanvas(change.position)
+                                CanvasDragAction.DRAW_2D_STROKE -> {
                                     val p = resolvePressure(change.pressure, change.type)
-                                    liveStrokeBuffer.append(
-                                        x = canvasPos.x,
-                                        y = canvasPos.y,
-                                        pressure = p,
-                                        tilt = 0f,
-                                        timestampMs = change.uptimeMillis,
-                                    )
-                                    liveStrokeTick++
-                                    lastScreenPos = change.position
-                                    change.consume()
+                                    for (hist in change.historical) {
+                                        val hc = screenToCanvas(hist.position)
+                                        liveStrokeBuffer.append(hc.x, hc.y, p, 0f, hist.uptimeMillis)
+                                    }
+                                    val cPos = screenToCanvas(change.position)
+                                    liveStrokeBuffer.append(cPos.x, cPos.y, p, 0f, change.uptimeMillis)
+                                    liveTick++
                                 }
 
-                                ActiveDragMode.NONE -> Unit
+                                CanvasDragAction.DRAW_PLANE_STROKE -> {
+                                    val skId = activePlaneSketchId
+                                    val sk = skId?.let { LayerTreeOps.findById(controller.layerTree, it) as? ChildSketchPlaneItem }
+                                    val pf = sk?.let { controller.resolveSketchPlaneFrame(it) }
+                                    if (pf != null) {
+                                        val cPos = screenToCanvas(change.position)
+                                        val uv = SketchPlaneEngine.screenToPlaneUV(canvasToNorm(cPos), pf, controller.viewCamera.toOrbitCamera(PAPER_ASPECT))
+                                        if (uv != null) {
+                                            livePlaneUs.add(uv.x)
+                                            livePlaneVs.add(uv.y)
+                                            livePlanePs.add(resolvePressure(change.pressure, change.type))
+                                            liveTick++
+                                        }
+                                    }
+                                }
+
+                                CanvasDragAction.ERASE_2D -> {
+                                    val cPos = screenToCanvas(change.position)
+                                    eraserCursorCanvas = cPos
+                                    controller.eraseAt(cPos.x, cPos.y)
+                                }
+
+                                CanvasDragAction.ERASE_PLANE -> {
+                                    val cPos = screenToCanvas(change.position)
+                                    eraserCursorCanvas = cPos
+                                    val skId = activePlaneSketchId
+                                    val sk = skId?.let { LayerTreeOps.findById(controller.layerTree, it) as? ChildSketchPlaneItem }
+                                    val pf = sk?.let { controller.resolveSketchPlaneFrame(it) }
+                                    val uv = pf?.let { SketchPlaneEngine.screenToPlaneUV(canvasToNorm(cPos), it, controller.viewCamera.toOrbitCamera(PAPER_ASPECT)) }
+                                    if (uv != null && skId != null) controller.erasePlaneStrokeAtUV(skId, uv.x, uv.y)
+                                }
+
+                                CanvasDragAction.ASSET_SCULPT_HANDLE -> {
+                                    activeSculptHandle?.let { controller.sculptSelectedAssetNode(it, dxCanvas, dyCanvas) }
+                                }
+
+                                CanvasDragAction.ASSET_MOVE_NODE -> {
+                                    activeAssetNodeId?.let { nid ->
+                                        controller.updateAssetNode(nid) { nd ->
+                                            nd.copy(
+                                                offsetX = (nd.offsetX + dxCanvas * 0.0055f).coerceIn(-5f, 5f),
+                                                offsetY = (nd.offsetY - dyCanvas * 0.0055f).coerceIn(-5f, 5f),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                CanvasDragAction.ASSET_ROTATE_NODE, CanvasDragAction.ASSET_BEND_NODE -> {
+                                    activeAssetNodeId?.let { nid ->
+                                        controller.updateAssetNode(nid) { nd ->
+                                            nd.copy(rotZDeg = (nd.rotZDeg + dxCanvas * 0.35f).coerceIn(-150f, 150f))
+                                        }
+                                    }
+                                }
+
+                                CanvasDragAction.NONE -> Unit
                             }
+                            change.consume()
                         }
                     }
                 },
         ) {
             @Suppress("UNUSED_VARIABLE")
-            val tick = liveStrokeTick
+            val tick = liveTick
 
-            val cx = size.width * 0.5f + userPan.x
-            val cy = size.height * 0.5f + userPan.y
-            val totalScale = fitScale * userZoom
+            frameHitTargets.clear()
+            assetJointHits.clear()
+            pickableBodyJointHits.clear()
+
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.5f
 
             withTransform({
                 translate(left = cx, top = cy)
-                rotate(degrees = userRotationDeg, pivot = Offset.Zero)
-                scale(scaleX = totalScale, scaleY = totalScale, pivot = Offset.Zero)
+                scale(scaleX = fitScale, scaleY = fitScale, pivot = Offset.Zero)
                 translate(left = -PAPER_W * 0.5f, top = -PAPER_H * 0.5f)
             }) {
                 // Archival paper sheet
-                drawRect(
-                    color = Color(0x55000000),
-                    topLeft = Offset(10f, 14f),
-                    size = Size(PAPER_W, PAPER_H),
-                )
-                drawRect(
-                    color = StudioColors.PaperArchival,
-                    topLeft = Offset.Zero,
-                    size = Size(PAPER_W, PAPER_H),
-                )
-                drawRect(
-                    color = Color(0xFFD6CFC2),
-                    topLeft = Offset.Zero,
-                    size = Size(PAPER_W, PAPER_H),
-                    style = Stroke(width = 2f),
-                )
+                drawRect(color = StudioColors.PaperArchival, topLeft = Offset.Zero, size = Size(PAPER_W, PAPER_H))
+                drawRect(color = Color(0xFFD6CFC2), topLeft = Offset.Zero, size = Size(PAPER_W, PAPER_H), style = Stroke(width = 2f))
 
-                // Infinite 3D Perspective Floor Grid (y = 0) clipped cleanly inside the archival paper
-                if (controller.showFloorGrid) {
-                    val orbitCam = controller.effectiveViewportCamera().toOrbitCamera(PAPER_ASPECT)
-                    withTransform({
-                        clipRect(left = 0f, top = 0f, right = PAPER_W, bottom = PAPER_H)
-                    }) {
-                        drawInfiniteFloorGrid(orbitCam)
+                val activeCam = controller.activeCamera().toOrbitCamera(PAPER_ASPECT)
+
+                withTransform({
+                    clipRect(left = 0f, top = 0f, right = PAPER_W, bottom = PAPER_H)
+                }) {
+                    if (controller.showFloorGrid) {
+                        val floorY = if (controller.screenMode == EditorScreenMode.ASSET_EDITOR) -1.6f else 0f
+                        drawInfiniteFloorGrid(activeCam, floorY)
+                    }
+
+                    if (controller.screenMode == EditorScreenMode.ASSET_EDITOR) {
+                        drawFullScreenAssetEditorScene(
+                            controller = controller,
+                            cam = activeCam,
+                            textMeasurer = textMeasurer,
+                            outSculptTargets = frameHitTargets,
+                            outJointTargets = assetJointHits,
+                        )
+                    } else {
+                        drawSceneStudioContents(
+                            controller = controller,
+                            cam = activeCam,
+                            liveStrokeBuffer = liveStrokeBuffer,
+                            liveRibbonBuffer = liveRibbonBuffer,
+                            staticRibbonBuffer = staticRibbonBuffer,
+                            cachedRibbons = cachedRibbons,
+                            livePlaneUs = livePlaneUs,
+                            livePlaneVs = livePlaneVs,
+                            textMeasurer = textMeasurer,
+                            outGizmoTargets = frameHitTargets,
+                            outPickableJoints = pickableBodyJointHits,
+                        )
                     }
                 }
 
-                // Render every visible layer in exact ibisPaint bottom-to-top tree order!
-                val activeSketchId = controller.targetSketchLayer()?.id
-                for (resolved in resolvedLayers) {
-                    val alpha = resolved.effectiveOpacity
-                    if (alpha <= 0.01f) continue
-
-                    when (val item = resolved.item) {
-                        is Character3DLayerItem -> {
-                            val scene = controller.scenesByCharId[item.id] ?: continue
-                            val isInteractiveTarget = toolMode == StudioToolMode.ADJUST && item.id == activeCharLayer?.id
-                            val renderAlpha = if (isInteractiveTarget) alpha.coerceAtLeast(0.75f) else alpha
-                            val pivot = characterPivot(scene)
-
-                            withTransform({
-                                if (kotlin.math.abs(item.scale - 1f) > 1e-3f) {
-                                    scale(scaleX = item.scale, scaleY = item.scale, pivot = pivot)
-                                }
-                            }) {
-                                drawWireframeRig(
-                                    scene = scene,
-                                    alpha = renderAlpha,
-                                    selectedJoint = if (isInteractiveTarget) selectedJoint else null,
-                                    showHandles = isInteractiveTarget,
-                                )
-                                if (item.showBaseForms) {
-                                    drawBaseForms(scene = scene, alpha = renderAlpha * 0.85f)
-                                }
-                                if (isInteractiveTarget && selectedJoint != null) {
-                                    val handle = scene.jointHandles.firstOrNull { it.jointId == selectedJoint }
-                                    if (handle != null) {
-                                        drawJointDepthRing(
-                                            center = Offset(handle.pos.x * PAPER_W, handle.pos.y * PAPER_H),
-                                            jointId = selectedJoint,
-                                            textMeasurer = textMeasurer,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        is SketchLayerItem -> {
-                            val t = item.transform
-                            withTransform({
-                                if (!t.isIdentity) {
-                                    translate(left = PAPER_W * 0.5f + t.offsetX, top = PAPER_H * 0.5f + t.offsetY)
-                                    rotate(degrees = t.rotationDeg, pivot = Offset.Zero)
-                                    scale(scaleX = t.scale, scaleY = t.scale, pivot = Offset.Zero)
-                                    translate(left = -PAPER_W * 0.5f, top = -PAPER_H * 0.5f)
-                                }
-                            }) {
-                                drawSketchStrokes(
-                                    strokes = item.strokes,
-                                    layerAlpha = alpha,
-                                    cache = cachedRibbons,
-                                    ribbonBuffer = staticRibbonBuffer,
-                                )
-                            }
-                            if (item.id == activeSketchId && liveStrokeBuffer.size > 0) {
-                                drawLiveStrokeBuffer(
-                                    buffer = liveStrokeBuffer,
-                                    brush = BrushPreset.COL_ERASE_BLUE,
-                                    color = StudioColors.ColEraseBlue,
-                                    ribbonBuffer = liveRibbonBuffer,
-                                )
-                            }
-                        }
-
-                        is LayerFolderItem -> Unit
-                    }
-                }
-
-                // Eraser ring cursor
                 eraserCursorCanvas?.let { cursor ->
                     drawCircle(
                         color = StudioColors.HamptonRed.copy(alpha = 0.7f),
@@ -582,213 +529,588 @@ fun StudioCanvasViewport(
                 }
             }
         }
+    }
+}
 
-        // Reset View pill when panned/zoomed/rotated
-        val isTransformed = kotlin.math.abs(userZoom - 1f) > 0.03f ||
-            userPan.getDistance() > 8f ||
-            kotlin.math.abs(userRotationDeg) > 1f
-        if (isTransformed) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(14.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(StudioColors.PanelBg)
-                    .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(16.dp))
-                    .clickable {
-                        userZoom = 1f
-                        userPan = Offset.Zero
-                        userRotationDeg = 0f
+private fun beginAssetEditorDrag(
+    controller: StudioController,
+    canvasPos: Offset,
+    sculptTargets: List<CanvasGizmoHitTarget>,
+    jointTargets: List<CanvasGizmoHitTarget>,
+    onPickedSculpt: (SculptHandleKind) -> Unit,
+    onPickedNode: (String) -> Unit,
+): CanvasDragAction {
+    // 1. Check live on-part S-Pen Sculpt Pull Handles first!
+    if (controller.assetTool == AssetToolMode.SCULPT) {
+        val hitSculpt = sculptTargets.firstOrNull {
+            it.sculptHandle != null && hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y) <= it.hitRadiusPx * 1.3f
+        }
+        if (hitSculpt?.sculptHandle != null) {
+            controller.pushAssetUndo()
+            onPickedSculpt(hitSculpt.sculptHandle)
+            return CanvasDragAction.ASSET_SCULPT_HANDLE
+        }
+    }
+
+    // 2. Check joint balls
+    val hitJoint = jointTargets.firstOrNull {
+        it.jointId != null && hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y) <= it.hitRadiusPx * 1.3f
+    }
+    if (hitJoint?.jointId != null) {
+        val jid = hitJoint.jointId
+        return when (controller.assetTool) {
+            AssetToolMode.PULL_JOINT -> {
+                val newId = controller.pullOutNewAssetChildJoint(jid)
+                onPickedNode(newId)
+                CanvasDragAction.ASSET_MOVE_NODE
+            }
+            AssetToolMode.MOVE -> {
+                controller.pushAssetUndo()
+                controller.selectAssetNode(jid)
+                onPickedNode(jid)
+                CanvasDragAction.ASSET_MOVE_NODE
+            }
+            AssetToolMode.ROTATE -> {
+                controller.pushAssetUndo()
+                controller.selectAssetNode(jid)
+                onPickedNode(jid)
+                CanvasDragAction.ASSET_ROTATE_NODE
+            }
+            AssetToolMode.BEND -> {
+                controller.pushAssetUndo()
+                controller.selectAssetNode(jid)
+                onPickedNode(jid)
+                CanvasDragAction.ASSET_BEND_NODE
+            }
+            else -> {
+                controller.selectAssetNode(jid)
+                CanvasDragAction.NONE
+            }
+        }
+    }
+    return CanvasDragAction.FINGER_ORBIT_VIEW
+}
+
+private fun DrawScope.drawFullScreenAssetEditorScene(
+    controller: StudioController,
+    cam: OrbitCamera,
+    textMeasurer: TextMeasurer,
+    outSculptTargets: MutableList<CanvasGizmoHitTarget>,
+    outJointTargets: MutableList<CanvasGizmoHitTarget>,
+) {
+    val solved = controller.solvedEditingAsset
+    val selId = controller.assetSelectedNodeId
+
+    // Bone links
+    for ((pId, cId) in solved.parentLinks) {
+        val p = solved.framesByNodeId[pId]?.position ?: continue
+        val c = solved.framesByNodeId[cId]?.position ?: continue
+        val seg = cam.projectClippedSegment(p, c) ?: continue
+        drawLine(
+            color = StudioColors.ColEraseBlue.copy(alpha = 0.85f),
+            start = Offset(seg.first.x * PAPER_W, seg.first.y * PAPER_H),
+            end = Offset(seg.second.x * PAPER_W, seg.second.y * PAPER_H),
+            strokeWidth = 4.2f,
+            cap = StrokeCap.Round,
+        )
+    }
+
+    // Tapered Hampton Volumes
+    for (node in solved.blueprint.nodes) {
+        val frame = solved.framesByNodeId[node.id] ?: continue
+        val isSel = node.id == selId
+        drawCustomFormPart(
+            node = node,
+            frame = frame,
+            cam = cam,
+            color = if (isSel) StudioColors.HamptonTerracotta else StudioColors.TealForm,
+            strokeWidth = if (isSel) 3.4f else 2.2f,
+            alpha = 0.95f,
+        )
+    }
+
+    // Joint balls (clickable to select / pull out new child joints!)
+    for (node in solved.blueprint.nodes) {
+        val frame = solved.framesByNodeId[node.id] ?: continue
+        val pr = cam.project(frame.position)
+        if (!pr.isInFrontOfCamera) continue
+        val pt = Offset(pr.normalized2D.x * PAPER_W, pr.normalized2D.y * PAPER_H)
+        val isSel = node.id == selId
+        drawCircle(color = if (isSel) StudioColors.WarningAmber else StudioColors.BalancedGreen, radius = if (isSel) 13f else 9.5f, center = pt)
+        drawCircle(color = Color.White, radius = if (isSel) 13f else 9.5f, center = pt, style = Stroke(width = 2.4f))
+        outJointTargets.add(CanvasGizmoHitTarget(jointId = node.id, canvasPos = pt, hitRadiusPx = 38f))
+    }
+
+    // Live On-Part S-Pen Sculpt Pull Handles on selected part!
+    val selNode = controller.selectedAssetNode()
+    val selFrame = selNode?.let { solved.framesByNodeId[it.id] }
+    if (selNode != null && selFrame != null && controller.assetTool == AssetToolMode.SCULPT) {
+        drawAssetPartSculptHandles(
+            node = selNode,
+            frame = selFrame,
+            cam = cam,
+            paperW = PAPER_W,
+            paperH = PAPER_H,
+            textMeasurer = textMeasurer,
+            outTargets = outSculptTargets,
+        )
+    }
+}
+
+private fun DrawScope.drawSceneStudioContents(
+    controller: StudioController,
+    cam: OrbitCamera,
+    liveStrokeBuffer: MutableStrokeBuffer,
+    liveRibbonBuffer: PackedRibbonBuffer,
+    staticRibbonBuffer: PackedRibbonBuffer,
+    cachedRibbons: HashMap<String, Path>,
+    livePlaneUs: List<Float>,
+    livePlaneVs: List<Float>,
+    textMeasurer: TextMeasurer,
+    outGizmoTargets: MutableList<CanvasGizmoHitTarget>,
+    outPickableJoints: MutableList<CanvasGizmoHitTarget>,
+) {
+    val activeItem = controller.activeItem()
+    val activeParent = controller.activeParentAsset()
+    val pickSketchId = controller.pickingJointForSketchId
+    val active2DSketchId = controller.targetSketchLayer()?.id
+
+    for (item in controller.layerTree) {
+        if (!item.visible) continue
+        when (item) {
+            is Character3DLayerItem -> {
+                val scene = controller.scenesByCharId[item.id] ?: continue
+                val isAdjustTarget = controller.sceneTool == SceneToolMode.ADJUST && item.id == controller.targetCharacterLayer()?.id
+                val alpha = if (isAdjustTarget) item.opacity.coerceAtLeast(0.78f) else item.opacity
+                val pivot = characterPivot(scene)
+
+                withTransform({
+                    if (abs(item.scale - 1f) > 1e-3f) {
+                        scale(scaleX = item.scale, scaleY = item.scale, pivot = pivot)
                     }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text = "Reset View (${(userZoom * 100).toInt()}%)",
-                    color = StudioColors.TextPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
+                }) {
+                    drawWireframeRig(scene, alpha, if (isAdjustTarget) controller.selectedJoint else null, isAdjustTarget)
+                    if (item.showBaseForms) drawBaseForms(scene, alpha * 0.85f)
+                    if (isAdjustTarget && controller.selectedJoint != null) {
+                        val h = scene.jointHandles.firstOrNull { it.jointId == controller.selectedJoint }
+                        if (h != null) {
+                            drawJointDepthRing(Offset(h.pos.x * PAPER_W, h.pos.y * PAPER_H), controller.selectedJoint!!, textMeasurer)
+                        }
+                    }
+                }
+
+                // Glowing amber targets if picking a body part for a child sketch!
+                if (pickSketchId != null && activeParent?.id == item.id) {
+                    val frames = controller.jointWorldFramesForAsset(item)
+                    drawPickableJointTargets(frames, controller.availableJointIdsForAsset(item), cam, textMeasurer, outPickableJoints)
+                }
+
+                // Render Child Fusion 360 Sketch Planes!
+                for (child in item.children) {
+                    if (!child.visible) continue
+                    val pf = controller.resolveSketchPlaneFrame(child) ?: continue
+                    drawChildSketchPlane(
+                        child = child,
+                        plane = pf,
+                        cam = cam,
+                        selected = activeItem?.id == child.id,
+                        flatEditing = controller.editingFlatSketchId == child.id,
+                        liveUs = if (activeItem?.id == child.id) livePlaneUs else emptyList(),
+                        liveVs = if (activeItem?.id == child.id) livePlaneVs else emptyList(),
+                        textMeasurer = textMeasurer,
+                    )
+                }
+            }
+
+            is CustomFormLayerItem -> {
+                val solved = controller.solvedByFormId[item.id] ?: continue
+                for ((pId, cId) in solved.parentLinks) {
+                    val p = solved.framesByNodeId[pId]?.position ?: continue
+                    val c = solved.framesByNodeId[cId]?.position ?: continue
+                    val seg = cam.projectClippedSegment(p, c) ?: continue
+                    drawLine(
+                        color = StudioColors.ColEraseBlue.copy(alpha = item.opacity * 0.85f),
+                        start = Offset(seg.first.x * PAPER_W, seg.first.y * PAPER_H),
+                        end = Offset(seg.second.x * PAPER_W, seg.second.y * PAPER_H),
+                        strokeWidth = 3.8f,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                for (nd in solved.blueprint.nodes) {
+                    val fr = solved.framesByNodeId[nd.id] ?: continue
+                    drawCustomFormPart(nd, fr, cam, StudioColors.TealForm, 2.5f, item.opacity)
+                }
+
+                if (pickSketchId != null && activeParent?.id == item.id) {
+                    drawPickableJointTargets(solved.framesByNodeId, solved.blueprint.nodes.map { it.id }, cam, textMeasurer, outPickableJoints)
+                }
+
+                for (child in item.children) {
+                    if (!child.visible) continue
+                    val pf = controller.resolveSketchPlaneFrame(child) ?: continue
+                    drawChildSketchPlane(
+                        child = child,
+                        plane = pf,
+                        cam = cam,
+                        selected = activeItem?.id == child.id,
+                        flatEditing = controller.editingFlatSketchId == child.id,
+                        liveUs = if (activeItem?.id == child.id) livePlaneUs else emptyList(),
+                        liveVs = if (activeItem?.id == child.id) livePlaneVs else emptyList(),
+                        textMeasurer = textMeasurer,
+                    )
+                }
+            }
+
+            is SketchLayerItem -> {
+                val t = item.transform
+                withTransform({
+                    if (!t.isIdentity) {
+                        translate(left = PAPER_W * 0.5f + t.offsetX, top = PAPER_H * 0.5f + t.offsetY)
+                        rotate(degrees = t.rotationDeg, pivot = Offset.Zero)
+                        scale(scaleX = t.scale, scaleY = t.scale, pivot = Offset.Zero)
+                        translate(left = -PAPER_W * 0.5f, top = -PAPER_H * 0.5f)
+                    }
+                }) {
+                    drawSketchStrokes(item.strokes, item.opacity, cachedRibbons, staticRibbonBuffer)
+                }
+                if (item.id == active2DSketchId && liveStrokeBuffer.size > 0) {
+                    drawLiveStrokeBuffer(liveStrokeBuffer, BrushPreset.COL_ERASE_BLUE, StudioColors.ColEraseBlue, liveRibbonBuffer)
+                }
+            }
+
+            is ChildSketchPlaneItem -> Unit
+        }
+    }
+
+    // ---- Live On-Object Unity Move / Rotate / Scale Gizmo ----
+    val tool = controller.sceneTool
+    if (pickSketchId == null && activeItem != null && activeItem.visible &&
+        (tool == SceneToolMode.MOVE || tool == SceneToolMode.ROTATE || tool == SceneToolMode.SCALE)
+    ) {
+        when (activeItem) {
+            is Character3DLayerItem -> {
+                val pelvisPos = controller.solvedByCharId[activeItem.id]?.jointPositions?.get(JointId.PELVIS_ROOT)
+                    ?: Vec3(activeItem.pose.rootPosition.x, 3.6f + activeItem.pose.rootPosition.y, activeItem.pose.rootPosition.z)
+                drawUnity3DGizmo(
+                    mode = tool,
+                    activeAxis = controller.activeTransformAxis,
+                    pivotWorld = pelvisPos,
+                    basisRight = Vec3.RIGHT,
+                    basisUp = Vec3.UP,
+                    basisForward = Vec3.FORWARD,
+                    gizmoScale = activeItem.scale,
+                    posDisplay = activeItem.pose.rootPosition,
+                    rotDisplay = activeItem.pose.rotationFor(JointId.PELVIS_ROOT),
+                    scaleDisplay = activeItem.scale,
+                    cam = cam,
+                    paperW = PAPER_W,
+                    paperH = PAPER_H,
+                    textMeasurer = textMeasurer,
+                    outTargets = outGizmoTargets,
                 )
+            }
+
+            is CustomFormLayerItem -> {
+                drawUnity3DGizmo(
+                    mode = tool,
+                    activeAxis = controller.activeTransformAxis,
+                    pivotWorld = activeItem.rootPosition,
+                    basisRight = Vec3.RIGHT,
+                    basisUp = Vec3.UP,
+                    basisForward = Vec3.FORWARD,
+                    gizmoScale = activeItem.scale * 0.85f,
+                    posDisplay = activeItem.rootPosition,
+                    rotDisplay = activeItem.rootRotation,
+                    scaleDisplay = activeItem.scale,
+                    cam = cam,
+                    paperW = PAPER_W,
+                    paperH = PAPER_H,
+                    textMeasurer = textMeasurer,
+                    outTargets = outGizmoTargets,
+                )
+            }
+
+            is ChildSketchPlaneItem -> {
+                val pf = controller.resolveSketchPlaneFrame(activeItem)
+                if (pf != null) {
+                    // Dotted violet link from parent moving joint to sketch plane pivot
+                    val jp = cam.project(pf.jointPosition)
+                    val op = cam.project(pf.origin)
+                    if (jp.isInFrontOfCamera && op.isInFrontOfCamera) {
+                        val j2 = Offset(jp.normalized2D.x * PAPER_W, jp.normalized2D.y * PAPER_H)
+                        val o2 = Offset(op.normalized2D.x * PAPER_W, op.normalized2D.y * PAPER_H)
+                        drawLine(
+                            color = GizmoColors.PlaneViolet,
+                            start = j2,
+                            end = o2,
+                            strokeWidth = 2.6f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f)),
+                        )
+                        drawCircle(GizmoColors.PlaneViolet, radius = 8f, center = j2)
+                    }
+                    drawUnity3DGizmo(
+                        mode = tool,
+                        activeAxis = controller.activeTransformAxis,
+                        pivotWorld = pf.origin,
+                        basisRight = pf.right,
+                        basisUp = pf.up,
+                        basisForward = pf.normal,
+                        gizmoScale = pf.scale * 0.55f,
+                        posDisplay = activeItem.relPos,
+                        rotDisplay = activeItem.relRot,
+                        scaleDisplay = activeItem.relScale,
+                        cam = cam,
+                        paperW = PAPER_W,
+                        paperH = PAPER_H,
+                        textMeasurer = textMeasurer,
+                        outTargets = outGizmoTargets,
+                        badgePrefix = "${activeItem.anchorJointId} ",
+                    )
+                }
+            }
+
+            is SketchLayerItem -> {
+                drawSketch2DGizmo(tool, activeItem.transform, PAPER_W, PAPER_H, textMeasurer, outGizmoTargets)
             }
         }
     }
 }
 
-private sealed interface HitResult {
-    data object None : HitResult
-    data class Joint(val jointId: JointId) : HitResult
-    data object DepthRing : HitResult
+private fun DrawScope.drawPickableJointTargets(
+    frames: Map<String, JointWorldFrame>,
+    jointIds: List<String>,
+    cam: OrbitCamera,
+    textMeasurer: TextMeasurer,
+    outPickable: MutableList<CanvasGizmoHitTarget>,
+) {
+    for (jid in jointIds) {
+        val fr = frames[jid] ?: continue
+        val pr = cam.project(fr.position)
+        if (!pr.isInFrontOfCamera) continue
+        val pt = Offset(pr.normalized2D.x * PAPER_W, pr.normalized2D.y * PAPER_H)
+        drawCircle(StudioColors.WarningAmber, radius = 15f, center = pt)
+        drawCircle(Color.White, radius = 15f, center = pt, style = Stroke(width = 3f))
+        drawGizmoBadge(Offset(pt.x + 56f, pt.y), jid, Color(0xD992400E), textMeasurer)
+        outPickable.add(CanvasGizmoHitTarget(jointId = jid, canvasPos = pt, hitRadiusPx = 42f))
+    }
+}
+
+private fun DrawScope.drawChildSketchPlane(
+    child: ChildSketchPlaneItem,
+    plane: SketchPlaneWorldFrame,
+    cam: OrbitCamera,
+    selected: Boolean,
+    flatEditing: Boolean,
+    liveUs: List<Float>,
+    liveVs: List<Float>,
+    textMeasurer: TextMeasurer,
+) {
+    // 1. Subtle Fusion 360 3D Sketch Plane rectangle frame
+    val hw = SketchPlaneEngine.PLANE_GUIDE_HALF_W
+    val hh = SketchPlaneEngine.PLANE_GUIDE_HALF_H
+    val corners = listOf(
+        plane.uvToWorld(-hw, hh),
+        plane.uvToWorld(hw, hh),
+        plane.uvToWorld(hw, -hh),
+        plane.uvToWorld(-hw, -hh),
+    ).map { cam.project(it) }
+
+    if (corners.all { it.isInFrontOfCamera }) {
+        val pts = corners.map { Offset(it.normalized2D.x * PAPER_W, it.normalized2D.y * PAPER_H) }
+        val borderPath = Path().apply {
+            moveTo(pts[0].x, pts[0].y)
+            lineTo(pts[1].x, pts[1].y)
+            lineTo(pts[2].x, pts[2].y)
+            lineTo(pts[3].x, pts[3].y)
+            close()
+        }
+        drawPath(
+            path = borderPath,
+            color = GizmoColors.PlaneViolet.copy(alpha = if (flatEditing) 0.08f else if (selected) 0.06f else 0.02f),
+        )
+        drawPath(
+            path = borderPath,
+            color = GizmoColors.PlaneViolet.copy(alpha = if (flatEditing) 0.92f else if (selected) 0.72f else 0.30f),
+            style = Stroke(
+                width = if (flatEditing) 3.0f else if (selected) 2.2f else 1.4f,
+                pathEffect = if (flatEditing) null else PathEffect.dashPathEffect(floatArrayOf(10f, 7f)),
+            ),
+        )
+        if (selected || flatEditing) {
+            drawGizmoBadge(Offset(pts[0].x + 68f, pts[0].y - 16f), "PLANE · ${child.anchorJointId}", GizmoColors.PlaneViolet, textMeasurer)
+        }
+    }
+
+    // 2. Render every saved flat (u, v) stroke projected through the 3D plane!
+    fun drawUVPolyline(us: FloatArray, vs: FloatArray, count: Int, color: Color, width: Float) {
+        if (count <= 0) return
+        if (count == 1) {
+            val pr = cam.project(plane.uvToWorld(us[0], vs[0]))
+            if (pr.isInFrontOfCamera) {
+                drawCircle(color, radius = width * 0.5f, center = Offset(pr.normalized2D.x * PAPER_W, pr.normalized2D.y * PAPER_H))
+            }
+            return
+        }
+        val path = Path()
+        var started = false
+        for (i in 0 until count) {
+            val pr = cam.project(plane.uvToWorld(us[i], vs[i]))
+            if (!pr.isInFrontOfCamera) continue
+            val pt = Offset(pr.normalized2D.x * PAPER_W, pr.normalized2D.y * PAPER_H)
+            if (!started) {
+                path.moveTo(pt.x, pt.y)
+                started = true
+            } else {
+                path.lineTo(pt.x, pt.y)
+            }
+        }
+        if (started) {
+            drawPath(path, color = color, style = Stroke(width = width, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+
+    for (st in child.planeStrokes) {
+        drawUVPolyline(
+            us = st.us,
+            vs = st.vs,
+            count = st.pointCount,
+            color = Color(st.colorArgb.toULong() shl 32).copy(alpha = child.opacity),
+            width = if (flatEditing) 5.0f else 4.0f,
+        )
+    }
+
+    // 3. Live in-progress UV stroke while drawing with S-Pen!
+    if (liveUs.isNotEmpty()) {
+        drawUVPolyline(
+            us = liveUs.toFloatArray(),
+            vs = liveVs.toFloatArray(),
+            count = minOf(liveUs.size, liveVs.size),
+            color = StudioColors.HamptonTerracotta,
+            width = 5.0f,
+        )
+    }
+}
+
+private fun DrawScope.drawCustomFormPart(
+    node: CustomFormNode,
+    frame: JointWorldFrame,
+    cam: OrbitCamera,
+    color: Color,
+    strokeWidth: Float,
+    alpha: Float,
+) {
+    val polylines = CustomFormKinematics.buildPartWireframePolylines(node, frame, radialSegments = 18)
+    for (poly in polylines) {
+        for (i in 0 until poly.size - 1) {
+            val seg = cam.projectClippedSegment(poly[i], poly[i + 1]) ?: continue
+            drawLine(
+                color = color.copy(alpha = alpha),
+                start = Offset(seg.first.x * PAPER_W, seg.first.y * PAPER_H),
+                end = Offset(seg.second.x * PAPER_W, seg.second.y * PAPER_H),
+                strokeWidth = strokeWidth,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+private sealed interface IkHit {
+    data object None : IkHit
+    data class Joint(val jointId: JointId) : IkHit
+    data object DepthRing : IkHit
 }
 
 private fun characterPivot(scene: ProjectedRigScene): Offset {
     val pelvis = scene.jointHandles.firstOrNull { it.jointId == JointId.PELVIS_ROOT }?.pos
-    return if (pelvis != null) {
-        Offset(pelvis.x * PAPER_W, pelvis.y * PAPER_H)
-    } else {
-        Offset(PAPER_W * 0.5f, PAPER_H * 0.5f)
-    }
+    return if (pelvis != null) Offset(pelvis.x * PAPER_W, pelvis.y * PAPER_H) else Offset(PAPER_W * 0.5f, PAPER_H * 0.5f)
 }
 
 private fun unscaleAroundCharacterPivot(canvasPos: Offset, scene: ProjectedRigScene, scale: Float): Offset {
-    if (kotlin.math.abs(scale - 1f) < 1e-3f) return canvasPos
+    if (abs(scale - 1f) < 1e-3f) return canvasPos
     val pivot = characterPivot(scene)
     val inv = 1f / scale.coerceAtLeast(0.2f)
-    return Offset(
-        x = (canvasPos.x - pivot.x) * inv + pivot.x,
-        y = (canvasPos.y - pivot.y) * inv + pivot.y,
-    )
+    return Offset((canvasPos.x - pivot.x) * inv + pivot.x, (canvasPos.y - pivot.y) * inv + pivot.y)
 }
 
-private fun findHitJoint(
+private fun findHitIkJoint(
     scene: ProjectedRigScene,
     canvasPos: Offset,
     selectedJoint: JointId?,
-    transform: ViewportTransform,
-): HitResult {
-    val scaleInv = 1f / transform.totalScale.coerceAtLeast(0.15f)
+    fitScale: Float,
+): IkHit {
+    val scaleInv = 1f / fitScale.coerceAtLeast(0.15f)
     if (selectedJoint != null) {
-        val handle = scene.jointHandles.firstOrNull { it.jointId == selectedJoint }
-        if (handle != null) {
-            val jCenter = Offset(handle.pos.x * PAPER_W, handle.pos.y * PAPER_H)
-            val dist = hypot(canvasPos.x - jCenter.x, canvasPos.y - jCenter.y)
+        val h = scene.jointHandles.firstOrNull { it.jointId == selectedJoint }
+        if (h != null) {
+            val c = Offset(h.pos.x * PAPER_W, h.pos.y * PAPER_H)
+            val d = hypot(canvasPos.x - c.x, canvasPos.y - c.y)
             val ringR = 54f
-            if (dist in (ringR - 22f * scaleInv.coerceAtMost(2f))..(ringR + 26f * scaleInv.coerceAtMost(2f))) {
-                return HitResult.DepthRing
-            }
+            if (d in (ringR - 22f * scaleInv.coerceAtMost(2f))..(ringR + 26f * scaleInv.coerceAtMost(2f))) return IkHit.DepthRing
         }
     }
-
-    val hitRadius = 40f * scaleInv.coerceIn(0.6f, 2.2f)
-    var bestJoint: JointId? = null
-    var bestDist = hitRadius
-    for (handle in scene.jointHandles) {
-        val d = hypot(canvasPos.x - handle.pos.x * PAPER_W, canvasPos.y - handle.pos.y * PAPER_H)
-        if (d < bestDist) {
-            bestDist = d
-            bestJoint = handle.jointId
-        }
+    val hitR = 42f * scaleInv.coerceIn(0.6f, 2.2f)
+    var best: JointId? = null
+    var bestD = hitR
+    for (h in scene.jointHandles) {
+        val d = hypot(canvasPos.x - h.pos.x * PAPER_W, canvasPos.y - h.pos.y * PAPER_H)
+        if (d < bestD) { bestD = d; best = h.jointId }
     }
-    return if (bestJoint != null) HitResult.Joint(bestJoint) else HitResult.None
+    return if (best != null) IkHit.Joint(best) else IkHit.None
 }
 
-private fun resolvePressure(rawPressure: Float, type: PointerType): Float = when {
+private fun resolvePressure(raw: Float, type: PointerType): Float = when {
     type == PointerType.Mouse -> 0.65f
-    rawPressure.isFinite() && rawPressure > 0f -> rawPressure.coerceIn(0.05f, 1f)
+    raw.isFinite() && raw > 0f -> raw.coerceIn(0.05f, 1f)
     else -> 0.55f
 }
 
-private fun DrawScope.drawInfiniteFloorGrid(cam: OrbitCamera) {
-    val gridRadius = 26
-    val subSteps = 6
+private fun DrawScope.drawInfiniteFloorGrid(cam: OrbitCamera, floorY: Float = 0f) {
+    val gridRadius = 24
+    val subSteps = 5
     val centerX = floor(cam.target.x).toInt()
     val centerZ = floor(cam.target.z).toInt()
     val maxDist = gridRadius.toFloat()
 
-    // Subtle 3D horizon line matching camera eye level
     val horizonY = cam.horizonScreenY() * PAPER_H
     if (horizonY in -20f..(PAPER_H + 20f)) {
         drawLine(
-            color = Color(0xFF64748B).copy(alpha = 0.28f),
+            color = Color(0xFF64748B).copy(alpha = 0.25f),
             start = Offset(0f, horizonY),
             end = Offset(PAPER_W, horizonY),
-            strokeWidth = 1.8f,
+            strokeWidth = 1.6f,
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f)),
         )
     }
 
-    fun drawSegmentedGridLine(
-        x0: Float,
-        z0: Float,
-        x1: Float,
-        z1: Float,
-        baseColor: Color,
-        baseAlpha: Float,
-        strokeWidth: Float,
-    ) {
-        val invSteps = 1f / subSteps
+    fun drawSeg(x0: Float, z0: Float, x1: Float, z1: Float, color: Color, baseAlpha: Float, width: Float) {
+        val inv = 1f / subSteps
         for (s in 0 until subSteps) {
-            val t0 = s * invSteps
-            val t1 = (s + 1) * invSteps
-            val ax = x0 + (x1 - x0) * t0
-            val az = z0 + (z1 - z0) * t0
-            val bx = x0 + (x1 - x0) * t1
-            val bz = z0 + (z1 - z0) * t1
-
-            val midX = (ax + bx) * 0.5f - cam.target.x
-            val midZ = (az + bz) * 0.5f - cam.target.z
-            val radial = hypot(midX, midZ)
-            val fade = (1f - (radial / maxDist)).coerceIn(0f, 1f)
+            val t0 = s * inv
+            val t1 = (s + 1) * inv
+            val ax = x0 + (x1 - x0) * t0; val az = z0 + (z1 - z0) * t0
+            val bx = x0 + (x1 - x0) * t1; val bz = z0 + (z1 - z0) * t1
+            val radial = hypot((ax + bx) * 0.5f - cam.target.x, (az + bz) * 0.5f - cam.target.z)
+            val fade = (1f - radial / maxDist).coerceIn(0f, 1f)
             val alpha = baseAlpha * fade * fade
             if (alpha < 0.015f) continue
-
-            val projected = cam.projectClippedSegment(Vec3(ax, 0f, az), Vec3(bx, 0f, bz)) ?: continue
-            val (pA, pB) = projected
-            drawLine(
-                color = baseColor.copy(alpha = alpha),
-                start = Offset(pA.x * PAPER_W, pA.y * PAPER_H),
-                end = Offset(pB.x * PAPER_W, pB.y * PAPER_H),
-                strokeWidth = strokeWidth,
-            )
+            val seg = cam.projectClippedSegment(Vec3(ax, floorY, az), Vec3(bx, floorY, bz)) ?: continue
+            drawLine(color.copy(alpha = alpha), Offset(seg.first.x * PAPER_W, seg.first.y * PAPER_H), Offset(seg.second.x * PAPER_W, seg.second.y * PAPER_H), width)
         }
     }
 
-    val minX = (centerX - gridRadius).toFloat()
-    val maxX = (centerX + gridRadius).toFloat()
-    val minZ = (centerZ - gridRadius).toFloat()
-    val maxZ = (centerZ + gridRadius).toFloat()
-
-    // Lines parallel to X axis (constant Z)
+    val minX = (centerX - gridRadius).toFloat(); val maxX = (centerX + gridRadius).toFloat()
+    val minZ = (centerZ - gridRadius).toFloat(); val maxZ = (centerZ + gridRadius).toFloat()
     for (zi in (centerZ - gridRadius)..(centerZ + gridRadius)) {
-        val z = zi.toFloat()
-        val isOriginAxis = zi == 0
-        val isMajor = zi % 5 == 0
-        val color = when {
-            isOriginAxis -> StudioColors.HamptonRed
-            isMajor -> Color(0xFF475569)
-            else -> Color(0xFF64748B)
-        }
-        val alpha = when {
-            isOriginAxis -> 0.55f
-            isMajor -> 0.36f
-            else -> 0.20f
-        }
-        val width = when {
-            isOriginAxis -> 2.6f
-            isMajor -> 2.0f
-            else -> 1.25f
-        }
-        drawSegmentedGridLine(minX, z, maxX, z, color, alpha, width)
+        val isO = zi == 0; val isM = zi % 5 == 0
+        drawSeg(minX, zi.toFloat(), maxX, zi.toFloat(), if (isO) StudioColors.HamptonRed else if (isM) Color(0xFF475569) else Color(0xFF64748B), if (isO) 0.52f else if (isM) 0.34f else 0.18f, if (isO) 2.5f else if (isM) 1.8f else 1.2f)
     }
-
-    // Lines parallel to Z axis (constant X)
     for (xi in (centerX - gridRadius)..(centerX + gridRadius)) {
-        val x = xi.toFloat()
-        val isOriginAxis = xi == 0
-        val isMajor = xi % 5 == 0
-        val color = when {
-            isOriginAxis -> StudioColors.ColEraseBlue
-            isMajor -> Color(0xFF475569)
-            else -> Color(0xFF64748B)
-        }
-        val alpha = when {
-            isOriginAxis -> 0.55f
-            isMajor -> 0.36f
-            else -> 0.20f
-        }
-        val width = when {
-            isOriginAxis -> 2.6f
-            isMajor -> 2.0f
-            else -> 1.25f
-        }
-        drawSegmentedGridLine(x, minZ, x, maxZ, color, alpha, width)
+        val isO = xi == 0; val isM = xi % 5 == 0
+        drawSeg(xi.toFloat(), minZ, xi.toFloat(), maxZ, if (isO) StudioColors.ColEraseBlue else if (isM) Color(0xFF475569) else Color(0xFF64748B), if (isO) 0.52f else if (isM) 0.34f else 0.18f, if (isO) 2.5f else if (isM) 1.8f else 1.2f)
     }
 }
 
-private fun DrawScope.drawWireframeRig(
-    scene: ProjectedRigScene,
-    alpha: Float,
-    selectedJoint: JointId?,
-    showHandles: Boolean,
-) {
+private fun DrawScope.drawWireframeRig(scene: ProjectedRigScene, alpha: Float, selectedJoint: JointId?, showHandles: Boolean) {
     for (bone in scene.bones) {
         val avgDepth = ((bone.depthStart + bone.depthEnd) * 0.5f).coerceIn(3f, 25f)
         val depthMod = (11.5f / avgDepth).coerceIn(0.6f, 1.8f)
@@ -802,90 +1124,61 @@ private fun DrawScope.drawWireframeRig(
             cap = StrokeCap.Round,
         )
     }
-
     if (showHandles) {
-        for (handle in scene.jointHandles) {
-            val center = Offset(handle.pos.x * PAPER_W, handle.pos.y * PAPER_H)
-            val isSelected = handle.jointId == selectedJoint
-            val radius = if (isSelected) 13f else 8f
-            drawCircle(
-                color = if (isSelected) StudioColors.HamptonRed else Color(0xFF1D4ED8).copy(alpha = alpha),
-                radius = radius,
-                center = center,
-            )
-            drawCircle(
-                color = StudioColors.PaperArchival.copy(alpha = alpha),
-                radius = radius * 0.42f,
-                center = center,
+        for (h in scene.jointHandles) {
+            val isSel = h.jointId == selectedJoint
+            val pt = Offset(h.pos.x * PAPER_W, h.pos.y * PAPER_H)
+            drawCircle(color = if (isSel) StudioColors.HamptonRed else StudioColors.ColEraseBlue, radius = if (isSel) 13f else 8.5f, center = pt)
+            drawCircle(color = Color.White, radius = if (isSel) 13f else 8.5f, center = pt, style = Stroke(width = 2.4f))
+        }
+    }
+}
+
+private fun DrawScope.drawBaseForms(scene: ProjectedRigScene, alpha: Float) {
+    for (edge in scene.formEdges) {
+        drawLine(
+            color = StudioColors.HamptonViolet.copy(alpha = 0.72f * alpha),
+            start = Offset(edge.start.x * PAPER_W, edge.start.y * PAPER_H),
+            end = Offset(edge.end.x * PAPER_W, edge.end.y * PAPER_H),
+            strokeWidth = 2.2f,
+            cap = StrokeCap.Round,
+        )
+    }
+    for (el in scene.ellipses) {
+        val c = Offset(el.center.x * PAPER_W, el.center.y * PAPER_H)
+        val rx = (el.radiusX * PAPER_W).coerceAtLeast(1f)
+        val ry = (el.radiusY * PAPER_H).coerceAtLeast(1f)
+        withTransform({ rotate(degrees = el.rotationDeg, pivot = c) }) {
+            drawOval(
+                color = StudioColors.HamptonViolet.copy(alpha = (if (el.isCrossContour) 0.50f else 0.72f) * alpha),
+                topLeft = Offset(c.x - rx, c.y - ry),
+                size = Size(rx * 2f, ry * 2f),
+                style = Stroke(width = if (el.isCrossContour) 1.7f else 2.2f),
             )
         }
     }
 }
 
-private fun DrawScope.drawBaseForms(
-    scene: ProjectedRigScene,
-    alpha: Float,
-) {
-    val frontColor = StudioColors.HamptonViolet.copy(alpha = 0.80f * alpha)
-    val backColor = StudioColors.HamptonViolet.copy(alpha = 0.28f * alpha)
-    val backDash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
-    val crossDash = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))
-
-    for (edge in scene.formEdges) {
-        drawLine(
-            color = if (edge.isBackFace) backColor else frontColor,
-            start = Offset(edge.start.x * PAPER_W, edge.start.y * PAPER_H),
-            end = Offset(edge.end.x * PAPER_W, edge.end.y * PAPER_H),
-            strokeWidth = if (edge.isBackFace) 2.0f else 3.0f,
-            cap = StrokeCap.Round,
-            pathEffect = if (edge.isBackFace) backDash else null,
-        )
-    }
-
-    for (ellipse in scene.ellipses) {
-        val cx = ellipse.center.x * PAPER_W
-        val cy = ellipse.center.y * PAPER_H
-        val rx = (ellipse.radiusX * PAPER_W).coerceAtLeast(1.5f)
-        val ry = (ellipse.radiusY * PAPER_H).coerceAtLeast(1.5f)
-        val strokeColor = when {
-            ellipse.isHorizonAligned -> StudioColors.HamptonTerracotta.copy(alpha = 0.72f * alpha)
-            ellipse.isCrossContour -> StudioColors.HamptonViolet.copy(alpha = 0.52f * alpha)
-            else -> frontColor
-        }
-        withTransform({
-            rotate(degrees = ellipse.rotationDeg, pivot = Offset(cx, cy))
-        }) {
-            drawOval(
-                color = strokeColor,
-                topLeft = Offset(cx - rx, cy - ry),
-                size = Size(rx * 2f, ry * 2f),
-                style = Stroke(
-                    width = if (ellipse.isCrossContour) 2.0f else 2.8f,
-                    pathEffect = if (ellipse.isCrossContour && !ellipse.isHorizonAligned) crossDash else null,
-                ),
-            )
-        }
-    }
+private fun DrawScope.drawJointDepthRing(center: Offset, jointId: JointId, textMeasurer: TextMeasurer) {
+    drawCircle(
+        color = StudioColors.HamptonRed.copy(alpha = 0.85f),
+        radius = 54f,
+        center = center,
+        style = Stroke(width = 3.2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))),
+    )
+    drawGizmoBadge(Offset(center.x, center.y - 68f), "${jointId.name} (Depth Ring)", StudioColors.HamptonRed, textMeasurer)
 }
 
 private fun DrawScope.drawSketchStrokes(
     strokes: List<VectorStroke>,
     layerAlpha: Float,
-    cache: MutableMap<String, Path>,
+    cache: HashMap<String, Path>,
     ribbonBuffer: PackedRibbonBuffer,
 ) {
     for (stroke in strokes) {
-        if (stroke.brush == BrushPreset.ERASER || stroke.pointCount <= 0) continue
-        val path = cache.getOrPut(stroke.id) {
-            StrokeSmoother.smoothInto(stroke, ribbonBuffer)
-            buildRibbonPath(ribbonBuffer)
-        }
-        val color = Color(stroke.colorArgb.toInt())
-        val effectiveAlpha = (color.alpha * stroke.opacity * layerAlpha).coerceIn(0f, 1f)
-        drawPath(
-            path = path,
-            color = color.copy(alpha = effectiveAlpha),
-        )
+        val path = cache.getOrPut(stroke.id) { buildRibbonPath(stroke, ribbonBuffer) }
+        val baseColor = Color(stroke.colorArgb.toULong() shl 32)
+        drawPath(path = path, color = baseColor.copy(alpha = (stroke.opacity * layerAlpha).coerceIn(0f, 1f)))
     }
 }
 
@@ -895,36 +1188,27 @@ private fun DrawScope.drawLiveStrokeBuffer(
     color: Color,
     ribbonBuffer: PackedRibbonBuffer,
 ) {
-    val count = buffer.size
-    if (count <= 0) return
-    StrokeSmoother.smoothInto(
-        xs = buffer.xs,
-        ys = buffer.ys,
-        pressures = buffer.pressures,
-        pointCount = count,
-        baseWidthPx = brush.baseWidthPx,
-        pressureSensitivity = brush.pressureSensitivity,
-        subdivisionsPerSegment = 4,
-        out = ribbonBuffer,
-    )
-    drawPath(
-        path = buildRibbonPath(ribbonBuffer),
-        color = color.copy(alpha = brush.opacity),
-    )
+    if (buffer.size <= 0) return
+    val tmp = buffer.toVectorStroke("live", "live", brush, brush.colorArgb, brush.baseWidthPx, brush.opacity)
+    val path = buildRibbonPath(tmp, ribbonBuffer)
+    drawPath(path = path, color = color.copy(alpha = brush.opacity))
 }
 
-private fun buildRibbonPath(ribbon: PackedRibbonBuffer): Path {
-    val n = ribbon.count
+private fun buildRibbonPath(stroke: VectorStroke, ribbonBuffer: PackedRibbonBuffer): Path {
     val path = Path()
-    if (n <= 0) return path
-    if (n == 1) {
-        val x = ribbon.xs[0]
-        val y = ribbon.ys[0]
-        val r = ribbon.halfWidths[0].coerceAtLeast(1f)
-        path.addOval(androidx.compose.ui.geometry.Rect(x - r, y - r, x + r, y + r))
+    val count = stroke.pointCount
+    if (count <= 0) return path
+    if (count == 1) {
+        val r = (stroke.baseWidthPx * (0.4f + 0.6f * stroke.pressures[0])).coerceAtLeast(1.5f) * 0.5f
+        path.addOval(androidx.compose.ui.geometry.Rect(stroke.xs[0] - r, stroke.ys[0] - r, stroke.xs[0] + r, stroke.ys[0] + r))
         return path
     }
-
+    StrokeSmoother.smoothInto(stroke = stroke, out = ribbonBuffer)
+    val n = ribbonBuffer.count
+    if (n < 2) return path
+    val xs = ribbonBuffer.xs
+    val ys = ribbonBuffer.ys
+    val hw = ribbonBuffer.halfWidths
     val leftX = FloatArray(n)
     val leftY = FloatArray(n)
     val rightX = FloatArray(n)
@@ -932,51 +1216,20 @@ private fun buildRibbonPath(ribbon: PackedRibbonBuffer): Path {
     for (i in 0 until n) {
         val prev = (i - 1).coerceAtLeast(0)
         val next = (i + 1).coerceAtMost(n - 1)
-        val dx = ribbon.xs[next] - ribbon.xs[prev]
-        val dy = ribbon.ys[next] - ribbon.ys[prev]
+        val dx = xs[next] - xs[prev]
+        val dy = ys[next] - ys[prev]
         val len = hypot(dx, dy).coerceAtLeast(1e-4f)
         val nx = -dy / len
         val ny = dx / len
-        val hw = ribbon.halfWidths[i].coerceAtLeast(0.6f)
-        leftX[i] = ribbon.xs[i] + nx * hw
-        leftY[i] = ribbon.ys[i] + ny * hw
-        rightX[i] = ribbon.xs[i] - nx * hw
-        rightY[i] = ribbon.ys[i] - ny * hw
+        val r = hw[i]
+        leftX[i] = xs[i] + nx * r
+        leftY[i] = ys[i] + ny * r
+        rightX[i] = xs[i] - nx * r
+        rightY[i] = ys[i] - ny * r
     }
-
     path.moveTo(leftX[0], leftY[0])
     for (i in 1 until n) path.lineTo(leftX[i], leftY[i])
     for (i in n - 1 downTo 0) path.lineTo(rightX[i], rightY[i])
     path.close()
     return path
-}
-
-private fun DrawScope.drawJointDepthRing(
-    center: Offset,
-    jointId: JointId,
-    textMeasurer: TextMeasurer,
-) {
-    val ringRadius = 54f
-    drawCircle(
-        color = StudioColors.HamptonTerracotta.copy(alpha = 0.22f),
-        radius = ringRadius + 10f,
-        center = center,
-        style = Stroke(width = 16f),
-    )
-    drawCircle(
-        color = StudioColors.HamptonTerracotta.copy(alpha = 0.9f),
-        radius = ringRadius,
-        center = center,
-        style = Stroke(width = 3.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 8f))),
-    )
-    drawText(
-        textMeasurer = textMeasurer,
-        text = "${jointId.name.replace('_', ' ')} ±Z",
-        topLeft = Offset(center.x - 48f, center.y - ringRadius - 28f),
-        style = TextStyle(
-            color = StudioColors.HamptonTerracotta,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-        ),
-    )
 }

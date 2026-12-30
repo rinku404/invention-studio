@@ -494,7 +494,8 @@ class OrbitCamera(
     val horizonNormalizedY: Float = 0.5f,
     val aspect: Float = 16f / 10f,
     val targetX: Float = 0f,
-    val targetZ: Float = 0f
+    val targetZ: Float = 0f,
+    val rollDeg: Float = 0f
 ) {
     val target: Vec3 = Vec3(targetX, targetY, targetZ)
     val eye: Vec3
@@ -522,7 +523,16 @@ class OrbitCamera(
             z = cos(yawRad) * cosPitch * safeDist
         )
         eye = target + offset
-        viewMatrix = Mat4.lookAt(eye, target, Vec3.UP)
+        val baseView = Mat4.lookAt(eye, target, Vec3.UP)
+        val baseRight = Vec3(baseView.m[0], baseView.m[4], baseView.m[8]).normalized()
+        val baseUp = Vec3(baseView.m[1], baseView.m[5], baseView.m[9]).normalized()
+        val rolledUp = if (abs(rollDeg) > 1e-4f) {
+            val rr = rollDeg * DEG_TO_RAD
+            (baseUp * cos(rr) + baseRight * sin(rr)).normalized()
+        } else {
+            Vec3.UP
+        }
+        viewMatrix = if (abs(rollDeg) > 1e-4f) Mat4.lookAt(eye, target, rolledUp) else baseView
         projMatrix = Mat4.perspective(fovDeg, aspect, 0.1f, 100f, horizonNormalizedY)
         viewProjMatrix = projMatrix * viewMatrix
 
@@ -618,5 +628,31 @@ class OrbitCamera(
         if (horizDir.lengthSquared() < 1e-6f) return horizonNormalizedY
         val farHorizon = eye + horizDir.normalized() * 50f
         return project(farHorizon).normalized2D.y
+    }
+
+    /**
+     * Returns the unit 3D world-space ray direction passing through normalized screen point [normalized2D].
+     */
+    fun screenRayDirection(normalized2D: Vec2): Vec3 {
+        val ndcX = normalized2D.x * 2f - 1f
+        val ndcY = 1f - normalized2D.y * 2f
+        val shiftY = projMatrix.m[9]
+        val xView = ndcX / fX
+        val yView = (ndcY + shiftY) / fY
+        return (camRight * xView + camUp * yView + camForward).normalized()
+    }
+
+    /**
+     * Intersects the 3D ray through [normalized2D] with the plane defined by [planeOrigin] and [planeNormal].
+     * Returns null when the ray is parallel to the plane or hits behind the camera.
+     */
+    fun intersectPlane(normalized2D: Vec2, planeOrigin: Vec3, planeNormal: Vec3): Vec3? {
+        val dir = screenRayDirection(normalized2D)
+        val n = planeNormal.normalized()
+        val denom = dir.dot(n)
+        if (abs(denom) < 1e-4f) return null
+        val t = (planeOrigin - eye).dot(n) / denom
+        if (!t.isFinite() || t <= 0.1f) return null
+        return eye + dir * t
     }
 }

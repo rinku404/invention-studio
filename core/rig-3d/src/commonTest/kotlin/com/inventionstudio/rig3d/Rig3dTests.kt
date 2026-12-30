@@ -320,4 +320,52 @@ class Rig3dTests {
         val highRibCross = highScene.ellipses.filter { it.group == FormGroup.RIBCAGE && it.isCrossContour }
         assertTrue(highRibCross.all { !it.isHorizonAligned && it.radiusY > it.radiusX * 0.25f })
     }
+
+    @Test
+    fun orbitCameraRollAndRayPlaneIntersectionRoundTrip() {
+        val cam = OrbitCamera(
+            yawDeg = 30f,
+            pitchDeg = 15f,
+            distance = 8f,
+            fovDeg = 38f,
+            targetY = 3.5f,
+            aspect = 1.6f,
+            rollDeg = 22f
+        )
+        val planeOrigin = Vec3(0.4f, 3.8f, 0.2f)
+        val planeNormal = Vec3(0.3f, 0.1f, 0.95f).normalized()
+        val sampleOnPlane = planeOrigin + Vec3.UP.cross(planeNormal).normalized() * 0.65f
+        val proj = cam.project(sampleOnPlane)
+        assertTrue(proj.isInFrontOfCamera)
+        val hit = cam.intersectPlane(proj.normalized2D, planeOrigin, planeNormal)
+        assertTrue(hit != null)
+        assertEquals(sampleOnPlane.x, hit.x, 1e-3f)
+        assertEquals(sampleOnPlane.y, hit.y, 1e-3f)
+        assertEquals(sampleOnPlane.z, hit.z, 1e-3f)
+    }
+
+    @Test
+    fun customFormKinematicsAndTaperedHamptonWireframes() {
+        for (preset in CustomFormPresets.builtInForms) {
+            val solved = CustomFormKinematics.solve(
+                blueprint = preset,
+                rootPosition = Vec3(1.5f, 0.5f, -0.3f),
+                rootRotation = EulerAngles(pitchDeg = 10f, yawDeg = -25f, rollDeg = 5f),
+                scale = 1.2f
+            )
+            assertEquals(preset.nodes.size, solved.framesByNodeId.size)
+            for (node in preset.nodes) {
+                val frame = solved.framesByNodeId.getValue(node.id)
+                assertTrue(frame.position.isFinite())
+                val polylines = CustomFormKinematics.buildPartWireframePolylines(node, frame)
+                if (node.shape != HamptonVolumeType.NONE) {
+                    assertTrue(polylines.isNotEmpty())
+                    assertTrue(polylines.all { poly -> poly.all { it.isFinite() } })
+                }
+            }
+        }
+        val encoded = Json.encodeToString(CustomFormPresets.HamptonTorsoArms)
+        val decoded = Json.decodeFromString<CustomFormBlueprint>(encoded)
+        assertEquals(CustomFormPresets.HamptonTorsoArms, decoded)
+    }
 }

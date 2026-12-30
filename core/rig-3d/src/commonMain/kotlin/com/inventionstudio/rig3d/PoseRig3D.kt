@@ -16,7 +16,8 @@ data class CameraSpec(
     val targetY: Float = 3.75f,
     val horizonNormalizedY: Float = 0.5f,
     val targetX: Float = 0f,
-    val targetZ: Float = 0f
+    val targetZ: Float = 0f,
+    val rollDeg: Float = 0f
 ) {
     fun toOrbitCamera(aspect: Float): OrbitCamera = OrbitCamera(
         yawDeg = yawDeg,
@@ -27,7 +28,8 @@ data class CameraSpec(
         horizonNormalizedY = horizonNormalizedY,
         aspect = aspect,
         targetX = targetX,
-        targetZ = targetZ
+        targetZ = targetZ,
+        rollDeg = rollDeg
     )
 }
 
@@ -155,6 +157,21 @@ enum class BalanceStatus {
     OFF_BALANCE
 }
 
+data class JointWorldFrame(
+    val id: String,
+    val position: Vec3,
+    val right: Vec3,
+    val up: Vec3,
+    val forward: Vec3,
+    val scale: Float = 1f
+) {
+    fun localPointToWorld(local: Vec3): Vec3 =
+        position + right * (local.x * scale) + up * (local.y * scale) + forward * (local.z * scale)
+
+    fun localDirToWorld(dir: Vec3): Vec3 =
+        (right * dir.x + up * dir.y + forward * dir.z).normalized()
+}
+
 data class BoneFrame(
     val origin: Vec3,
     val right: Vec3,
@@ -176,7 +193,25 @@ data class SolvedRig3D(
     val pelvisTiltDeg: Float,
     val shoulderTiltDeg: Float,
     val contrappostoAngleDeg: Float
-)
+) {
+    fun jointWorldFrame(jointId: JointId, uniformScale: Float = 1f): JointWorldFrame {
+        val pelvisPos = jointPositions[JointId.PELVIS_ROOT] ?: Vec3.ZERO
+        val rawPos = jointPositions[jointId] ?: pelvisPos
+        val scaledPos = pelvisPos + (rawPos - pelvisPos) * uniformScale
+        val rot = jointWorldRotations[jointId] ?: Quat.IDENTITY
+        return JointWorldFrame(
+            id = jointId.name,
+            position = scaledPos,
+            right = rot.rotate(Vec3.RIGHT).normalized(),
+            up = rot.rotate(Vec3.UP).normalized(),
+            forward = rot.rotate(Vec3.FORWARD).normalized(),
+            scale = uniformScale
+        )
+    }
+
+    fun allJointWorldFrames(uniformScale: Float = 1f): Map<String, JointWorldFrame> =
+        JointId.entries.associate { it.name to jointWorldFrame(it, uniformScale) }
+}
 
 object RigKinematics {
 

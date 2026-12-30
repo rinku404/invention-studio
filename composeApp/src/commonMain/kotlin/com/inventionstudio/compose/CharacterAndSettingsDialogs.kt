@@ -328,13 +328,13 @@ fun SettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Gemini AI Mentor (BYOK — Bring Your Own Key)",
+                    text = "Gemini API Key (Saved for Future Turnaround / AI Tools)",
                     color = StudioColors.TextPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Offline Mock Mode runs automatically without a key (providing dynamic Hampton poses, wireframe fitting, and critiques). Enter a Gemini API key below for live multimodal vision analysis.",
+                    text = "Your Gemini API key and live model selector stay safely stored here for upcoming features like Character Turnaround.",
                     color = StudioColors.TextMuted,
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
@@ -468,7 +468,7 @@ fun SettingsDialog(
                 }
             }
 
-            // Palm Rejection
+            // Left Rail Labels Toggle
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -481,13 +481,47 @@ fun SettingsDialog(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Stylus-Only Palm Rejection",
+                        text = "Left Rail: Icons + Labels",
                         color = StudioColors.TextPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Only S-Pen / Stylus draws & edits joints; 2-finger touch still pans, zooms & rotates.",
+                        text = "Show short tool labels under every Left Rail icon (default ON).",
+                        color = StudioColors.TextMuted,
+                        fontSize = 10.sp,
+                    )
+                }
+                Switch(
+                    checked = controller.showRailLabels,
+                    onCheckedChange = { controller.showRailLabels = it },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = StudioColors.ColEraseBlue,
+                    ),
+                )
+            }
+
+            // Palm Rejection (Strict S-Pen vs Finger Navigation)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioColors.PanelElevated)
+                    .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "S-Pen Only for Editing & Transforms",
+                        color = StudioColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "S-Pen draws, adjusts & edits transforms. Fingers ONLY navigate view (1-finger rotate, 2-finger pan, pinch zoom).",
                         color = StudioColors.TextMuted,
                         fontSize = 10.sp,
                     )
@@ -789,91 +823,3 @@ fun AppUpdateDialog(
         }
     }
 }
-
-@Composable
-fun ConfirmFolderCameraDialog(
-    pending: PendingFolderCameraChange,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(min = 380.dp, max = 500.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(StudioColors.PanelBg)
-                .border(1.dp, StudioColors.WarningAmber, RoundedCornerShape(16.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "Change Saved Camera for \"${pending.folderName}\"?",
-                color = StudioColors.TextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = "Are you sure you want to overwrite the saved camera coordinates stored on this folder?",
-                color = StudioColors.TextMuted,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(StudioColors.PanelElevated)
-                    .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(10.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                val cur = pending.currentCamera
-                val next = pending.proposedCamera
-                Text(
-                    text = "Current: Yaw ${cur.yawDeg.toInt()}° · Pitch ${cur.pitchDeg.toInt()}° · Dist ${((cur.distance * 10f).roundToInt() / 10f)} · Pos (${((cur.targetX * 10f).roundToInt() / 10f)}, ${((cur.targetY * 10f).roundToInt() / 10f)})",
-                    color = StudioColors.TextMuted,
-                    fontSize = 11.sp,
-                )
-                Text(
-                    text = "New:     Yaw ${next.yawDeg.toInt()}° · Pitch ${next.pitchDeg.toInt()}° · Dist ${((next.distance * 10f).roundToInt() / 10f)} · Pos (${((next.targetX * 10f).roundToInt() / 10f)}, ${((next.targetY * 10f).roundToInt() / 10f)})",
-                    color = StudioColors.BalancedGreen,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                StudioChipButton(
-                    text = "Cancel",
-                    accent = StudioColors.TextMuted,
-                    selected = false,
-                    onClick = onDismiss,
-                )
-                Spacer(Modifier.width(8.dp))
-                StudioChipButton(
-                    text = "Yes, Update Camera",
-                    accent = StudioColors.BalancedGreen,
-                    selected = true,
-                    onClick = onConfirm,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun studioTextFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = StudioColors.TextPrimary,
-    unfocusedTextColor = StudioColors.TextPrimary,
-    focusedBorderColor = StudioColors.ColEraseBlue,
-    unfocusedBorderColor = StudioColors.PanelBorder,
-    focusedLabelColor = StudioColors.ColEraseBlue,
-    unfocusedLabelColor = StudioColors.TextMuted,
-    cursorColor = StudioColors.ColEraseBlue,
-)

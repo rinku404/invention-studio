@@ -1,0 +1,730 @@
+package com.inventionstudio.compose
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.inventionstudio.rig3d.CustomFormPresets
+import com.inventionstudio.rig3d.EulerAngles
+import com.inventionstudio.rig3d.HamptonVolumeType
+import com.inventionstudio.rig3d.JointId
+import com.inventionstudio.rig3d.Vec3
+import kotlin.math.roundToInt
+
+/**
+ * Top Collapsible Unity-Style Inspector.
+ * Shows ONLY the Transform/Properties of the currently edited target (never cluttered with View/Camera!).
+ */
+@Composable
+fun UnityInspectorContent(
+    controller: StudioController,
+    onOpenCharacterProportions: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (controller.screenMode == EditorScreenMode.ASSET_EDITOR) {
+            AssetEditorInspectorBody(controller = controller)
+        } else {
+            SceneStudioInspectorBody(
+                controller = controller,
+                onOpenCharacterProportions = onOpenCharacterProportions,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SceneStudioInspectorBody(
+    controller: StudioController,
+    onOpenCharacterProportions: (String) -> Unit,
+) {
+    val item = controller.activeItem()
+    if (item == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(StudioColors.PanelElevated.copy(alpha = 0.6f))
+                .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(10.dp))
+                .padding(12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "Nothing selected — tap a Character, Form, or Sketch below to inspect & transform.",
+                color = StudioColors.TextMuted,
+                fontSize = 10.sp,
+                lineHeight = 14.sp,
+            )
+        }
+        return
+    }
+
+    when (item) {
+        is Character3DLayerItem -> {
+            val bp = controller.blueprintForId(item.blueprintId)
+            val rootPos = item.pose.rootPosition
+            val rootRot = item.pose.rotationFor(JointId.PELVIS_ROOT)
+
+            InspectorCard(
+                title = "Transform · ${item.name}",
+                subtitle = "${bp.name} · S-Pen drags gizmo or scrubs values",
+                borderColor = StudioColors.HamptonViolet,
+                onReset = { controller.resetActiveItemTransform() },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SmallActionPill(
+                        text = "Proportions",
+                        accent = StudioColors.HamptonTerracotta,
+                        active = false,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onOpenCharacterProportions(item.id) },
+                    )
+                    SmallActionPill(
+                        text = if (item.showBaseForms) "Forms: ON" else "Forms: OFF",
+                        accent = StudioColors.HamptonViolet,
+                        active = item.showBaseForms,
+                        modifier = Modifier.weight(1f),
+                        onClick = { controller.toggleCharacterForms(item.id) },
+                    )
+                }
+
+                InspectorTransformGroup(
+                    icon = StudioIcon.MOVE,
+                    label = "Position",
+                    accent = GizmoColors.AxisX,
+                    active = controller.sceneTool == SceneToolMode.MOVE,
+                    onClickHeader = {
+                        if (controller.sceneTool != SceneToolMode.MOVE) controller.toggleSceneTool(SceneToolMode.MOVE)
+                    },
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        UnityAxisField("X", GizmoColors.AxisX, rootPos.x, 0.04f, -12f..12f, 1,
+                            highlighted = controller.sceneTool == SceneToolMode.MOVE && controller.activeTransformAxis == TransformAxis.X,
+                            onActivate = { if (controller.sceneTool != SceneToolMode.MOVE) controller.toggleSceneTool(SceneToolMode.MOVE); controller.activeTransformAxis = TransformAxis.X },
+                            onValueChange = { controller.setCharacterTransform(item.id, pos = rootPos.copy(x = it)) },
+                            modifier = Modifier.weight(1f))
+                        UnityAxisField("Y", GizmoColors.AxisY, rootPos.y, 0.04f, -6f..10f, 1,
+                            highlighted = controller.sceneTool == SceneToolMode.MOVE && controller.activeTransformAxis == TransformAxis.Y,
+                            onActivate = { if (controller.sceneTool != SceneToolMode.MOVE) controller.toggleSceneTool(SceneToolMode.MOVE); controller.activeTransformAxis = TransformAxis.Y },
+                            onValueChange = { controller.setCharacterTransform(item.id, pos = rootPos.copy(y = it)) },
+                            modifier = Modifier.weight(1f))
+                        UnityAxisField("Z", GizmoColors.AxisZ, rootPos.z, 0.04f, -12f..12f, 1,
+                            highlighted = controller.sceneTool == SceneToolMode.MOVE && controller.activeTransformAxis == TransformAxis.Z,
+                            onActivate = { if (controller.sceneTool != SceneToolMode.MOVE) controller.toggleSceneTool(SceneToolMode.MOVE); controller.activeTransformAxis = TransformAxis.Z },
+                            onValueChange = { controller.setCharacterTransform(item.id, pos = rootPos.copy(z = it)) },
+                            modifier = Modifier.weight(1f))
+                    }
+                }
+
+                InspectorTransformGroup(
+                    icon = StudioIcon.ROTATE,
+                    label = "Rotation (Deg)",
+                    accent = GizmoColors.AxisY,
+                    active = controller.sceneTool == SceneToolMode.ROTATE,
+                    onClickHeader = {
+                        if (controller.sceneTool != SceneToolMode.ROTATE) controller.toggleSceneTool(SceneToolMode.ROTATE)
+                    },
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        UnityAxisField("X", GizmoColors.AxisX, rootRot.pitchDeg, 0.6f, -85f..85f, 0,
+                            highlighted = controller.sceneTool == SceneToolMode.ROTATE && controller.activeTransformAxis == TransformAxis.X,
+                            onActivate = { if (controller.sceneTool != SceneToolMode.ROTATE) controller.toggleSceneTool(SceneToolMode.ROTATE); controller.activeTransformAxis = TransformAxis.X },
+                            onValueChange = { controller.setCharacterTransform(item.id, rootRot = rootRot.copy(pitchDeg = it)) },
+                            modifier = Modifier.weight(1f))
+                        UnityAxisField("Y", GizmoColors.AxisY, rootRot.yawDeg, 0.8f, -180f..180f, 0,
+                            highlighted = controller.sceneTool == SceneToolMode.ROTATE && controller.activeTransformAxis == TransformAxis.Y,
+                            onActivate = { if (controller.sceneTool != SceneToolMode.ROTATE) controller.toggleSceneTool(SceneToolMode.ROTATE); controller.activeTransformAxis = TransformAxis.Y },
+                            onValueChange = { controller.setCharacterTransform(item.id, rootRot = rootRot.copy(yawDeg = it)) },
+                            modifier = Modifier.weight(1f))
+                        UnityAxisField("Z", GizmoColors.AxisZ, rootRot.rollDeg, 0.6f, -85f..85f, 0,
+                            highlighted = controller.sceneTool == SceneToolMode.ROTATE && controller.activeTransformAxis == TransformAxis.Z,
+                            onActivate = { if (controller.sceneTool != SceneToolMode.ROTATE) controller.toggleSceneTool(SceneToolMode.ROTATE); controller.activeTransformAxis = TransformAxis.Z },
+                            onValueChange = { controller.setCharacterTransform(item.id, rootRot = rootRot.copy(rollDeg = it)) },
+                            modifier = Modifier.weight(1f))
+                    }
+                }
+
+                InspectorTransformGroup(
+                    icon = StudioIcon.SCALE,
+                    label = "Scale",
+                    accent = GizmoColors.AxisZ,
+                    active = controller.sceneTool == SceneToolMode.SCALE,
+                    onClickHeader = {
+                        if (controller.sceneTool != SceneToolMode.SCALE) controller.toggleSceneTool(SceneToolMode.SCALE)
+                    },
+                ) {
+                    UnityAxisField("S", GizmoColors.AxisZ, item.scale, 0.01f, 0.25f..3.5f, 2,
+                        highlighted = controller.sceneTool == SceneToolMode.SCALE,
+                        onActivate = { if (controller.sceneTool != SceneToolMode.SCALE) controller.toggleSceneTool(SceneToolMode.SCALE); controller.activeTransformAxis = TransformAxis.S },
+                        onValueChange = { controller.setCharacterTransform(item.id, scale = it) },
+                        modifier = Modifier.fillMaxWidth())
+                }
+
+                // Selected Joint Angles when Adjust mode is active
+                val selJoint = controller.selectedJoint
+                if (selJoint != null) {
+                    val jr = item.pose.rotationFor(selJoint)
+                    InspectorTransformGroup(
+                        icon = StudioIcon.ADJUST,
+                        label = "Joint: ${selJoint.name}",
+                        accent = StudioColors.HamptonViolet,
+                        active = true,
+                        onClickHeader = {},
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            UnityAxisField("X", GizmoColors.AxisX, jr.pitchDeg, 0.7f, -160f..160f, 0, false, {},
+                                { controller.setSelectedCharacterJointRotation(item.id, selJoint, jr.copy(pitchDeg = it)) }, Modifier.weight(1f))
+                            UnityAxisField("Y", GizmoColors.AxisY, jr.yawDeg, 0.7f, -160f..160f, 0, false, {},
+                                { controller.setSelectedCharacterJointRotation(item.id, selJoint, jr.copy(yawDeg = it)) }, Modifier.weight(1f))
+                            UnityAxisField("Z", GizmoColors.AxisZ, jr.rollDeg, 0.7f, -160f..160f, 0, false, {},
+                                { controller.setSelectedCharacterJointRotation(item.id, selJoint, jr.copy(rollDeg = it)) }, Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        is CustomFormLayerItem -> {
+            InspectorCard(
+                title = "Form · ${item.name}",
+                subtitle = "${item.blueprint.nodes.size} joints · Tapered Hampton form",
+                borderColor = StudioColors.BalancedGreen,
+                onReset = { controller.resetActiveItemTransform() },
+            ) {
+                SmallActionPill(
+                    text = "Open in Full-Screen Asset Editor",
+                    accent = StudioColors.WarningAmber,
+                    active = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { controller.openAssetInFullScreenEditor(item.blueprint, targetLayerId = item.id) },
+                )
+
+                val p = item.rootPosition
+                val r = item.rootRotation
+                InspectorTransformGroup(StudioIcon.MOVE, "Position", GizmoColors.AxisX, controller.sceneTool == SceneToolMode.MOVE,
+                    { if (controller.sceneTool != SceneToolMode.MOVE) controller.toggleSceneTool(SceneToolMode.MOVE) }) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        UnityAxisField("X", GizmoColors.AxisX, p.x, 0.04f, -12f..12f, 1, false, {}, { controller.setCustomFormTransform(item.id, pos = p.copy(x = it)) }, Modifier.weight(1f))
+                        UnityAxisField("Y", GizmoColors.AxisY, p.y, 0.04f, -6f..10f, 1, false, {}, { controller.setCustomFormTransform(item.id, pos = p.copy(y = it)) }, Modifier.weight(1f))
+                        UnityAxisField("Z", GizmoColors.AxisZ, p.z, 0.04f, -12f..12f, 1, false, {}, { controller.setCustomFormTransform(item.id, pos = p.copy(z = it)) }, Modifier.weight(1f))
+                    }
+                }
+                InspectorTransformGroup(StudioIcon.ROTATE, "Rotation (Deg)", GizmoColors.AxisY, controller.sceneTool == SceneToolMode.ROTATE,
+                    { if (controller.sceneTool != SceneToolMode.ROTATE) controller.toggleSceneTool(SceneToolMode.ROTATE) }) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        UnityAxisField("X", GizmoColors.AxisX, r.pitchDeg, 0.7f, -85f..85f, 0, false, {}, { controller.setCustomFormTransform(item.id, rot = r.copy(pitchDeg = it)) }, Modifier.weight(1f))
+                        UnityAxisField("Y", GizmoColors.AxisY, r.yawDeg, 0.8f, -180f..180f, 0, false, {}, { controller.setCustomFormTransform(item.id, rot = r.copy(yawDeg = it)) }, Modifier.weight(1f))
+                        UnityAxisField("Z", GizmoColors.AxisZ, r.rollDeg, 0.7f, -85f..85f, 0, false, {}, { controller.setCustomFormTransform(item.id, rot = r.copy(rollDeg = it)) }, Modifier.weight(1f))
+                    }
+                }
+                InspectorTransformGroup(StudioIcon.SCALE, "Scale", GizmoColors.AxisZ, controller.sceneTool == SceneToolMode.SCALE,
+                    { if (controller.sceneTool != SceneToolMode.SCALE) controller.toggleSceneTool(SceneToolMode.SCALE) }) {
+                    UnityAxisField("S", GizmoColors.AxisZ, item.scale, 0.01f, 0.2f..4.0f, 2, false, {}, { controller.setCustomFormTransform(item.id, scale = it) }, Modifier.fillMaxWidth())
+                }
+
+                // Pose custom child joints live in Scene!
+                val movableNodes = item.blueprint.nodes.filter { it.parentId != null }.take(3)
+                if (movableNodes.isNotEmpty()) {
+                    InspectorTransformGroup(StudioIcon.ADJUST, "Pose Custom Joints (Roll°)", StudioColors.BalancedGreen, controller.sceneTool == SceneToolMode.ADJUST, {}) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            movableNodes.forEachIndexed { idx, nd ->
+                                val cur = item.jointRotOverrides[nd.id] ?: EulerAngles.ZERO
+                                UnityAxisField(
+                                    axis = "J${idx + 1}",
+                                    color = StudioColors.BalancedGreen,
+                                    value = cur.rollDeg,
+                                    step = 0.9f,
+                                    range = -140f..140f,
+                                    decimals = 0,
+                                    highlighted = false,
+                                    onActivate = {},
+                                    onValueChange = { controller.setCustomFormJointRotation(item.id, nd.id, cur.copy(rollDeg = it)) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        is ChildSketchPlaneItem -> {
+            val parent = LayerTreeOps.findById(controller.layerTree, item.parentAssetId)
+            val isPicking = controller.pickingJointForSketchId == item.id
+            val isFlat = controller.editingFlatSketchId == item.id
+
+            InspectorCard(
+                title = "Plane · ${item.name}",
+                subtitle = "Child of ${parent?.name ?: "Asset"} · Follows ${item.anchorJointId}",
+                borderColor = StudioColors.HamptonTerracotta,
+                onReset = { controller.resetActiveItemTransform() },
+            ) {
+                // Anchor Joint Picker + Edit Flat
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                    SmallActionPill(
+                        text = if (isPicking) "Tap Body Part..." else "Pick Part (${item.anchorJointId})",
+                        accent = StudioColors.WarningAmber,
+                        active = isPicking,
+                        modifier = Modifier.weight(1f),
+                        onClick = { controller.startPickJointForSketch(item.id) },
+                    )
+                    SmallActionPill(
+                        text = if (isFlat) "Finish Flat" else "Edit Flat",
+                        accent = if (isFlat) StudioColors.BalancedGreen else StudioColors.HamptonViolet,
+                        active = true,
+                        modifier = Modifier.weight(0.85f),
+                        onClick = {
+                            if (isFlat) controller.exitSketchFlatEdit()
+                            else controller.enterSketchFlatEdit(item.id)
+                        },
+                    )
+                }
+
+                // Quick Joint Scroll Chips
+                val joints = controller.availableJointIdsForAsset(parent)
+                if (joints.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        joints.forEach { jid ->
+                            SmallActionPill(
+                                text = jid,
+                                accent = StudioColors.HamptonViolet,
+                                active = item.anchorJointId == jid,
+                                onClick = { controller.assignSketchAnchorJoint(item.id, jid) },
+                            )
+                        }
+                    }
+                }
+
+                // Custom Plane Orientation Presets (Front / Side / Top / From View)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Plane:", color = StudioColors.TextMuted, fontSize = 9.sp)
+                    SmallActionPill("Front", StudioColors.ColEraseBlue, false, Modifier.weight(1f)) { controller.setSketchPlaneOrientationPreset(item.id, "front") }
+                    SmallActionPill("Side", StudioColors.ColEraseBlue, false, Modifier.weight(1f)) { controller.setSketchPlaneOrientationPreset(item.id, "side") }
+                    SmallActionPill("Top", StudioColors.ColEraseBlue, false, Modifier.weight(1f)) { controller.setSketchPlaneOrientationPreset(item.id, "top") }
+                    SmallActionPill("From View", StudioColors.ColEraseBlue, true, Modifier.weight(1.25f)) { controller.setSketchPlaneOrientationPreset(item.id, "view") }
+                }
+
+                val rp = item.relPos
+                val rr = item.relRot
+                InspectorTransformGroup(StudioIcon.MOVE, "Offset from ${item.anchorJointId}", GizmoColors.AxisX, controller.sceneTool == SceneToolMode.MOVE,
+                    { if (controller.sceneTool != SceneToolMode.MOVE) controller.toggleSceneTool(SceneToolMode.MOVE) }) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        UnityAxisField("X", GizmoColors.AxisX, rp.x, 0.03f, -5f..5f, 2, false, {}, { controller.setChildSketchRelativeTransform(item.id, relPos = rp.copy(x = it)) }, Modifier.weight(1f))
+                        UnityAxisField("Y", GizmoColors.AxisY, rp.y, 0.03f, -5f..5f, 2, false, {}, { controller.setChildSketchRelativeTransform(item.id, relPos = rp.copy(y = it)) }, Modifier.weight(1f))
+                        UnityAxisField("Z", GizmoColors.AxisZ, rp.z, 0.03f, -5f..5f, 2, false, {}, { controller.setChildSketchRelativeTransform(item.id, relPos = rp.copy(z = it)) }, Modifier.weight(1f))
+                    }
+                }
+                InspectorTransformGroup(StudioIcon.ROTATE, "Plane Orientation (Deg)", GizmoColors.AxisY, controller.sceneTool == SceneToolMode.ROTATE,
+                    { if (controller.sceneTool != SceneToolMode.ROTATE) controller.toggleSceneTool(SceneToolMode.ROTATE) }) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        UnityAxisField("X", GizmoColors.AxisX, rr.pitchDeg, 0.8f, -90f..90f, 0, false, {}, { controller.setChildSketchRelativeTransform(item.id, relRot = rr.copy(pitchDeg = it)) }, Modifier.weight(1f))
+                        UnityAxisField("Y", GizmoColors.AxisY, rr.yawDeg, 0.8f, -180f..180f, 0, false, {}, { controller.setChildSketchRelativeTransform(item.id, relRot = rr.copy(yawDeg = it)) }, Modifier.weight(1f))
+                        UnityAxisField("Z", GizmoColors.AxisZ, rr.rollDeg, 0.8f, -180f..180f, 0, false, {}, { controller.setChildSketchRelativeTransform(item.id, relRot = rr.copy(rollDeg = it)) }, Modifier.weight(1f))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    UnityAxisField("S", GizmoColors.AxisZ, item.relScale, 0.01f, 0.2f..4f, 2, false, {},
+                        { controller.setChildSketchRelativeTransform(item.id, relScale = it) }, Modifier.weight(1f))
+                    SmallActionPill("Clear Ink", StudioColors.HamptonRed, false) { controller.clearActiveSketchStrokes() }
+                }
+            }
+        }
+
+        is SketchLayerItem -> {
+            val t = item.transform
+            InspectorCard(
+                title = "2D Sketch · ${item.name}",
+                subtitle = "${item.strokes.size} strokes · Screen-space 2D",
+                borderColor = StudioColors.ColEraseBlue,
+                onReset = { controller.resetActiveItemTransform() },
+            ) {
+                InspectorTransformGroup(StudioIcon.MOVE, "Position (px)", GizmoColors.AxisX, controller.sceneTool == SceneToolMode.MOVE,
+                    { if (controller.sceneTool != SceneToolMode.MOVE) controller.toggleSceneTool(SceneToolMode.MOVE) }) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        UnityAxisField("X", GizmoColors.AxisX, t.offsetX, 2f, -1200f..1200f, 0, false, {}, { controller.setStandaloneSketchTransform(item.id, t.copy(offsetX = it)) }, Modifier.weight(1f))
+                        UnityAxisField("Y", GizmoColors.AxisY, t.offsetY, 2f, -900f..900f, 0, false, {}, { controller.setStandaloneSketchTransform(item.id, t.copy(offsetY = it)) }, Modifier.weight(1f))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    UnityAxisField("Z°", GizmoColors.AxisY, t.rotationDeg, 0.7f, -180f..180f, 0, false, {}, { controller.setStandaloneSketchTransform(item.id, t.copy(rotationDeg = it)) }, Modifier.weight(1f))
+                    UnityAxisField("S", GizmoColors.AxisZ, t.scale, 0.01f, 0.2f..4f, 2, false, {}, { controller.setStandaloneSketchTransform(item.id, t.copy(scale = it)) }, Modifier.weight(1f))
+                }
+                SmallActionPill("Clear Sketch", StudioColors.HamptonRed, false, Modifier.fillMaxWidth()) { controller.clearActiveSketchStrokes() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssetEditorInspectorBody(controller: StudioController) {
+    val draft = controller.editingAssetDraft
+    val selNode = controller.selectedAssetNode() ?: draft.nodes.firstOrNull()
+
+    // Asset Name + Starter Templates Strip
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(StudioColors.PanelElevated)
+            .border(1.dp, StudioColors.WarningAmber.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text("Asset:", color = StudioColors.TextMuted, fontSize = 10.sp)
+            BasicTextField(
+                value = draft.name,
+                onValueChange = { controller.setEditingAssetName(it) },
+                singleLine = true,
+                textStyle = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                cursorBrush = SolidColor(StudioColors.WarningAmber),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(StudioColors.StudioBg)
+                    .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Starter:", color = StudioColors.TextMuted, fontSize = 9.sp)
+            CustomFormPresets.starters.forEach { st ->
+                SmallActionPill(st.name.substringBefore(" "), StudioColors.HamptonViolet, false) {
+                    controller.loadAssetEditorStarter(st)
+                }
+            }
+        }
+    }
+
+    if (selNode == null) return
+
+    InspectorCard(
+        title = "Hampton Part · ${selNode.name}",
+        subtitle = "Pull colored handles on part or scrub values",
+        borderColor = StudioColors.HamptonTerracotta,
+        onReset = null,
+    ) {
+        // Hampton 3-Family Form Selector (Box / Cylinder / Egg / Joint Only)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(
+                HamptonVolumeType.BOX to "Box",
+                HamptonVolumeType.CYLINDER to "Cyl",
+                HamptonVolumeType.EGG to "Egg",
+                HamptonVolumeType.NONE to "Joint",
+            ).forEach { (type, lbl) ->
+                SmallActionPill(
+                    text = lbl,
+                    accent = StudioColors.HamptonTerracotta,
+                    active = selNode.shape == type,
+                    modifier = Modifier.weight(1f),
+                    onClick = { controller.updateAssetNode(selNode.id) { it.copy(shape = type) } },
+                )
+            }
+        }
+
+        // Dimensions (Width / Length / Depth)
+        Text("Dimensions (W / L / D)", color = StudioColors.TextMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            UnityAxisField("W", GizmoColors.AxisX, selNode.width, 0.02f, 0.14f..3.5f, 2, false, {},
+                { controller.updateAssetNode(selNode.id) { n -> n.copy(width = it) } }, Modifier.weight(1f))
+            UnityAxisField("L", GizmoColors.AxisY, selNode.length, 0.02f, 0.2f..4.5f, 2, false, {},
+                { controller.updateAssetNode(selNode.id) { n -> n.copy(length = it) } }, Modifier.weight(1f))
+            UnityAxisField("D", GizmoColors.AxisZ, selNode.depth, 0.02f, 0.14f..3.5f, 2, false, {},
+                { controller.updateAssetNode(selNode.id) { n -> n.copy(depth = it) } }, Modifier.weight(1f))
+        }
+
+        // Independent Top & Bottom Taper (0 = Cone/Wedge · 1 = Straight)
+        Text("Taper (0 = Cone/Wedge · 1 = Straight)", color = StudioColors.WarningAmber, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            UnityAxisField("Top", GizmoColors.TaperAmber, selNode.topTaper, 0.02f, 0.02f..2.2f, 2, false, {},
+                { controller.updateAssetNode(selNode.id) { n -> n.copy(topTaper = it) } }, Modifier.weight(1f))
+            UnityAxisField("Bot", GizmoColors.TaperDeepAmber, selNode.bottomTaper, 0.02f, 0.02f..2.2f, 2, false, {},
+                { controller.updateAssetNode(selNode.id) { n -> n.copy(bottomTaper = it) } }, Modifier.weight(1f))
+        }
+
+        // Offset & Bend Rotation
+        Text("Joint Offset & Angle", color = StudioColors.TextMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            UnityAxisField("X", GizmoColors.AxisX, selNode.offsetX, 0.03f, -5f..5f, 2, false, {},
+                { controller.updateAssetNode(selNode.id) { n -> n.copy(offsetX = it) } }, Modifier.weight(1f))
+            UnityAxisField("Y", GizmoColors.AxisY, selNode.offsetY, 0.03f, -5f..5f, 2, false, {},
+                { controller.updateAssetNode(selNode.id) { n -> n.copy(offsetY = it) } }, Modifier.weight(1f))
+            UnityAxisField("R°", StudioColors.HamptonViolet, selNode.rotZDeg, 0.8f, -150f..150f, 0, false, {},
+                { controller.updateAssetNode(selNode.id) { n -> n.copy(rotZDeg = it) } }, Modifier.weight(1f))
+        }
+
+        if (selNode.parentId != null) {
+            SmallActionPill("Delete Part", StudioColors.HamptonRed, false, Modifier.fillMaxWidth()) {
+                controller.deleteSelectedAssetNode()
+            }
+        }
+    }
+}
+
+@Composable
+private fun InspectorCard(
+    title: String,
+    subtitle: String,
+    borderColor: Color,
+    onReset: (() -> Unit)?,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(StudioColors.PanelElevated)
+            .border(1.dp, borderColor.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, color = StudioColors.TextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, color = StudioColors.TextMuted, fontSize = 8.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (onReset != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(StudioColors.StudioBg)
+                        .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(6.dp))
+                        .clickable(onClick = onReset)
+                        .padding(5.dp),
+                ) {
+                    StudioVectorIcon(StudioIcon.RESET_SMALL, StudioColors.TextMuted, 12.dp)
+                }
+            }
+        }
+        content()
+    }
+}
+
+@Composable
+private fun InspectorTransformGroup(
+    icon: StudioIcon,
+    label: String,
+    accent: Color,
+    active: Boolean,
+    onClickHeader: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) Color(0xFF1A2029) else Color.Transparent)
+            .border(1.dp, if (active) accent.copy(alpha = 0.65f) else Color.Transparent, RoundedCornerShape(8.dp))
+            .padding(if (active) 5.dp else 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onClickHeader),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            StudioVectorIcon(icon, accent, 12.dp)
+            Text(
+                text = label,
+                color = if (active) Color.White else StudioColors.TextMuted,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (active) {
+                Text(
+                    text = "Gizmo",
+                    color = accent,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        content()
+    }
+}
+
+/**
+ * Unity-style color-coded numeric field:
+ * - Drag horizontally on the colored axis badge (`X`/`Y`/`Z`/`W`/`L`/`D`/`Top`/`Bot`) to scrub smoothly with S-Pen!
+ * - Tap the numeric area to type an exact value!
+ */
+@Composable
+fun UnityAxisField(
+    axis: String,
+    color: Color,
+    value: Float,
+    step: Float,
+    range: ClosedFloatingPointRange<Float>,
+    decimals: Int,
+    highlighted: Boolean,
+    onActivate: () -> Unit,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var text by remember { mutableStateOf(formatDecimal(value, decimals)) }
+    LaunchedEffect(value) {
+        val formatted = formatDecimal(value, decimals)
+        if (text.toFloatOrNull()?.let { kotlin.math.abs(it - value) > step * 0.2f } != false) {
+            text = formatted
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(StudioColors.StudioBg)
+            .border(1.dp, if (highlighted) color else StudioColors.PanelBorder, RoundedCornerShape(6.dp)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .background(color)
+                .pointerInput(axis, step, range) {
+                    var currentVal = value
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            currentVal = value
+                            onActivate()
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            currentVal = (currentVal + dragAmount * step * 0.45f).coerceIn(range.start, range.endInclusive)
+                            text = formatDecimal(currentVal, decimals)
+                            onValueChange(currentVal)
+                        },
+                    )
+                }
+                .padding(horizontal = 5.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(axis, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        }
+
+        BasicTextField(
+            value = text,
+            onValueChange = { raw ->
+                text = raw
+                raw.toFloatOrNull()?.let { parsed ->
+                    onActivate()
+                    onValueChange(parsed.coerceIn(range.start, range.endInclusive))
+                }
+            },
+            singleLine = true,
+            textStyle = TextStyle(
+                color = StudioColors.TextPrimary,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+            ),
+            cursorBrush = SolidColor(color),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = {
+                text.toFloatOrNull()?.let { onValueChange(it.coerceIn(range.start, range.endInclusive)) }
+            }),
+            modifier = Modifier
+                .weight(1f)
+                .widthIn(min = 24.dp)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+fun SmallActionPill(
+    text: String,
+    accent: Color,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (active) accent.copy(alpha = 0.28f) else StudioColors.StudioBg)
+            .border(1.dp, if (active) accent else StudioColors.PanelBorder, RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = if (active) Color.White else StudioColors.TextMuted,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun formatDecimal(v: Float, decimals: Int): String = when (decimals) {
+    0 -> v.roundToInt().toString()
+    1 -> {
+        val r = (v * 10f).roundToInt()
+        "${r / 10}.${kotlin.math.abs(r % 10)}"
+    }
+    else -> {
+        val r = (v * 100f).roundToInt()
+        val frac = kotlin.math.abs(r % 100).toString().padStart(2, '0')
+        "${r / 100}.$frac"
+    }
+}

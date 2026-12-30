@@ -7,6 +7,7 @@ import com.inventionstudio.rig3d.CameraSpec
 import com.inventionstudio.rig3d.CharacterBlueprint
 import com.inventionstudio.rig3d.CharacterDimensions
 import com.inventionstudio.rig3d.CharacterPresets
+import com.inventionstudio.rig3d.CustomFormPresets
 import com.inventionstudio.rig3d.EulerAngles
 import com.inventionstudio.rig3d.JointId
 import com.inventionstudio.rig3d.PoseRig3D
@@ -140,6 +141,28 @@ class StorageTests {
             repo.deleteProject("proj_001")
             assertNull(repo.loadProject("proj_001"))
             assertEquals(listOf("proj_002"), repo.listProjects().map { it.id })
+        } finally {
+            deleteTempTestDir(tempDir)
+        }
+    }
+
+    @Test
+    fun customFormAssetStorageSavesListsAndDeletes() = runTest {
+        val tempDir = createTempTestDir("storage-asset-test")
+        try {
+            val repo = FileStudioStorageRepository(tempDir)
+            assertTrue(repo.listCustomForms().isEmpty())
+
+            val wing = CustomFormPresets.DragonWing.copy(id = "custom_wing_1", name = "My Dragon Wing")
+            repo.saveCustomForm(wing)
+
+            val freshRepo = FileStudioStorageRepository(tempDir)
+            val listed = freshRepo.listCustomForms()
+            assertEquals(1, listed.size)
+            assertEquals(wing, listed.first())
+
+            freshRepo.deleteCustomForm(wing.id)
+            assertTrue(freshRepo.listCustomForms().isEmpty())
         } finally {
             deleteTempTestDir(tempDir)
         }

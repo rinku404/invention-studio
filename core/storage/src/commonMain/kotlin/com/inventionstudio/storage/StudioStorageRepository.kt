@@ -2,18 +2,24 @@ package com.inventionstudio.storage
 
 import com.inventionstudio.rig3d.CharacterBlueprint
 import com.inventionstudio.rig3d.CharacterPresets
+import com.inventionstudio.rig3d.CustomFormBlueprint
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /**
- * Swappable persistence contract for character blueprints (`.character`) and figure studies (`.hampton`).
+ * Swappable persistence contract for character blueprints (`.character`),
+ * custom jointed form assets (`.asset`), and figure studies (`.hampton`).
  */
 interface StudioStorageRepository {
     suspend fun listCharacters(): List<CharacterBlueprint>
     suspend fun saveCharacter(blueprint: CharacterBlueprint)
     suspend fun deleteCharacter(id: String)
+
+    suspend fun listCustomForms(): List<CustomFormBlueprint> = emptyList()
+    suspend fun saveCustomForm(blueprint: CustomFormBlueprint) {}
+    suspend fun deleteCustomForm(id: String) {}
 
     suspend fun listProjects(): List<ProjectSummary>
     suspend fun loadProject(id: String): HamptonProject?
@@ -82,6 +88,30 @@ class FileStudioStorageRepository(
         fileStore.deleteFile(CHARACTERS_DIR, characterFileName(id))
     }
 
+    override suspend fun listCustomForms(): List<CustomFormBlueprint> {
+        ensureInitialized()
+        val files = fileStore.listFileNames(ASSETS_DIR, ASSET_SUFFIX)
+        val out = ArrayList<CustomFormBlueprint>(files.size)
+        for (fileName in files) {
+            val raw = fileStore.readText(ASSETS_DIR, fileName) ?: continue
+            runCatching { json.decodeFromString<CustomFormBlueprint>(raw) }
+                .getOrNull()
+                ?.let { out.add(it) }
+        }
+        return out.sortedBy { it.name.lowercase() }
+    }
+
+    override suspend fun saveCustomForm(blueprint: CustomFormBlueprint) {
+        ensureInitialized()
+        val encoded = json.encodeToString(blueprint)
+        fileStore.writeText(ASSETS_DIR, assetFileName(blueprint.id), encoded)
+    }
+
+    override suspend fun deleteCustomForm(id: String) {
+        ensureInitialized()
+        fileStore.deleteFile(ASSETS_DIR, assetFileName(id))
+    }
+
     override suspend fun listProjects(): List<ProjectSummary> {
         ensureInitialized()
         val files = fileStore.listFileNames(PROJECTS_DIR, PROJECT_SUFFIX)
@@ -121,6 +151,7 @@ class FileStudioStorageRepository(
         initMutex.withLock {
             if (initialized) return
             fileStore.ensureDirectory(CHARACTERS_DIR)
+            fileStore.ensureDirectory(ASSETS_DIR)
             fileStore.ensureDirectory(PROJECTS_DIR)
 
             val hasSeedMarker = fileStore.exists(CHARACTERS_DIR, SEED_MARKER_FILE)
@@ -137,6 +168,8 @@ class FileStudioStorageRepository(
     }
 
     private fun characterFileName(id: String): String = "${sanitizeId(id)}$CHARACTER_SUFFIX"
+
+    private fun assetFileName(id: String): String = "${sanitizeId(id)}$ASSET_SUFFIX"
 
     private fun projectFileName(id: String): String = "${sanitizeId(id)}$PROJECT_SUFFIX"
 
@@ -163,8 +196,10 @@ class FileStudioStorageRepository(
 
     companion object {
         private const val CHARACTERS_DIR = "characters"
+        private const val ASSETS_DIR = "assets"
         private const val PROJECTS_DIR = "projects"
         private const val CHARACTER_SUFFIX = ".character.json"
+        private const val ASSET_SUFFIX = ".asset.json"
         private const val PROJECT_SUFFIX = ".hampton.json"
         private const val SEED_MARKER_FILE = ".presets_seeded"
     }

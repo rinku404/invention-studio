@@ -10,28 +10,27 @@ import com.inventionstudio.ai.AiMentorRepository
 import com.inventionstudio.ai.ApiKeyProvider
 import com.inventionstudio.ai.GeminiAiMentorRepository
 import com.inventionstudio.ai.GeminiModelOption
-import com.inventionstudio.ai.LayerExportPayload
-import com.inventionstudio.ai.OfflineMockAiMentorRepository
-import com.inventionstudio.ai.PureKotlinPngRasterizer
 import com.inventionstudio.canvas.BrushPreset
-import com.inventionstudio.canvas.DrawingLayer
-import com.inventionstudio.canvas.LayerKind
 import com.inventionstudio.canvas.MutableStrokeBuffer
 import com.inventionstudio.canvas.SPenButtonAction
 import com.inventionstudio.canvas.ThreeSurfacePoolPlan
-import com.inventionstudio.canvas.VectorStroke
-import com.inventionstudio.geometry.HamptonRole
 import com.inventionstudio.rig3d.CameraSpec
 import com.inventionstudio.rig3d.CharacterBlueprint
 import com.inventionstudio.rig3d.CharacterPresets
+import com.inventionstudio.rig3d.CustomFormBlueprint
+import com.inventionstudio.rig3d.CustomFormKinematics
+import com.inventionstudio.rig3d.CustomFormNode
+import com.inventionstudio.rig3d.CustomFormPresets
 import com.inventionstudio.rig3d.EulerAngles
 import com.inventionstudio.rig3d.HamptonFormsBuilder
+import com.inventionstudio.rig3d.HamptonVolumeType
 import com.inventionstudio.rig3d.IkSolver3D
 import com.inventionstudio.rig3d.JointId
 import com.inventionstudio.rig3d.JointRomConstraints
-import com.inventionstudio.rig3d.PoseRig3D
+import com.inventionstudio.rig3d.JointWorldFrame
 import com.inventionstudio.rig3d.ProjectedRigScene
 import com.inventionstudio.rig3d.RigKinematics
+import com.inventionstudio.rig3d.SolvedCustomForm3D
 import com.inventionstudio.rig3d.SolvedRig3D
 import com.inventionstudio.rig3d.Vec2
 import com.inventionstudio.rig3d.Vec3
@@ -44,7 +43,7 @@ import kotlinx.coroutines.launch
 object StudioColors {
     val PaperArchival = Color(0xFFF7F4EC)
     val StudioBg = Color(0xFF14171C)
-    val PanelBg = Color(0xF01D2128)
+    val PanelBg = Color(0xF21D2128)
     val PanelElevated = Color(0xFF262B34)
     val PanelBorder = Color(0xFF353C49)
     val TextPrimary = Color(0xFFF1F5F9)
@@ -57,23 +56,32 @@ object StudioColors {
     val HamptonGraphite = Color(0xFF1F2937)
     val BalancedGreen = Color(0xFF22C55E)
     val WarningAmber = Color(0xFFF59E0B)
+    val TealForm = Color(0xFF0F766E)
 }
 
-enum class StudioToolMode {
+enum class EditorScreenMode {
+    SCENE_STUDIO,
+    ASSET_EDITOR,
+}
+
+enum class SceneToolMode {
+    NONE,
     PEN,
     ERASER,
     ADJUST,
-    TRANSFORM,
-    ORBIT,
+    MOVE,
+    ROTATE,
+    SCALE,
 }
 
-data class PendingFolderCameraChange(
-    val folderId: String,
-    val folderName: String,
-    val currentCamera: CameraSpec,
-    val proposedCamera: CameraSpec,
-    val reason: String,
-)
+enum class AssetToolMode {
+    NONE,
+    SCULPT,
+    PULL_JOINT,
+    MOVE,
+    ROTATE,
+    BEND,
+}
 
 class StudioController(
     storageRootPath: String,
@@ -83,38 +91,67 @@ class StudioController(
 ) {
     val storageRepository = FileStudioStorageRepository(storageRootPath)
     private val onlineRepository: AiMentorRepository = GeminiAiMentorRepository(apiKeyProvider)
-    private val offlineRepository: AiMentorRepository = OfflineMockAiMentorRepository()
-    private val rasterizer = PureKotlinPngRasterizer(backgroundColorArgb = 0xFFFFFFFFL)
+
+    var screenMode by mutableStateOf(EditorScreenMode.SCENE_STUDIO)
+        private set
 
     var savedCharacters by mutableStateOf(CharacterPresets.all)
+        private set
+
+    var savedCustomForms by mutableStateOf<List<CustomFormBlueprint>>(emptyList())
         private set
 
     var layerTree by mutableStateOf<List<StudioLayerItem>>(LayerTreeOps.defaultTree())
         private set
 
-    var activeItemId by mutableStateOf("sketch_1")
+    var activeItemId by mutableStateOf<String?>("char_1")
         private set
 
-    var activeViewFolderId by mutableStateOf<String?>("folder_1")
+    // Single clean scene view camera controlled by fingers (1-finger rotate, 2-finger pan, pinch zoom)
+    var viewCamera by mutableStateOf(defaultSceneCamera())
         private set
 
-    /**
-     * Non-null ONLY while inspecting the whole 3D scene from a temporary free-orbit angle.
-     * Rotating or previewing angles here NEVER mutates any folder's savedCamera until the user
-     * explicitly confirms via [pendingFolderCameraChange].
-     */
-    var sceneInspectCamera by mutableStateOf<CameraSpec?>(null)
+    var sceneTool by mutableStateOf(SceneToolMode.PEN)
         private set
 
-    var pendingFolderCameraChange by mutableStateOf<PendingFolderCameraChange?>(null)
-        private set
-
-    var toolMode by mutableStateOf(StudioToolMode.PEN)
-        private set
+    var activeTransformAxis by mutableStateOf<TransformAxis?>(null)
 
     var selectedJoint by mutableStateOf<JointId?>(null)
-    var editingCharacterLayerId by mutableStateOf<String?>(null)
+    var selectedCustomJointId by mutableStateOf<String?>(null)
+
+    // Interactive 🎯 Pick Part on Body mode (for anchoring a child sketch plane to any joint!)
+    var pickingJointForSketchId by mutableStateOf<String?>(null)
+        private set
+
+    // Fusion 360 Flat Sketch Plane Edit mode (double-click a child sketch in Layers!)
+    var editingFlatSketchId by mutableStateOf<String?>(null)
+        private set
+    private var savedViewBeforeFlat: CameraSpec? = null
+
+    // Full-Screen Asset Editor state (uses exact same shell, rail, inspector & hierarchy!)
+    var editingAssetDraft by mutableStateOf(CustomFormPresets.HamptonTorsoArms)
+        private set
+    var editingAssetTargetLayerId by mutableStateOf<String?>(null)
+        private set
+    var assetTool by mutableStateOf(AssetToolMode.SCULPT)
+        private set
+    var assetSelectedNodeId by mutableStateOf<String?>(CustomFormPresets.HamptonTorsoArms.nodes.getOrNull(2)?.id ?: "Ribcage")
+        private set
+    var assetMirrorLR by mutableStateOf(true)
+    var assetEditorCamera by mutableStateOf(
+        CameraSpec(yawDeg = 28f, pitchDeg = 14f, distance = 7.4f, fovDeg = 38f, targetX = 0f, targetY = 0.5f, targetZ = 0f),
+    )
+        private set
+    var solvedEditingAsset by mutableStateOf(CustomFormKinematics.solve(CustomFormPresets.HamptonTorsoArms))
+        private set
+
+    // UI Preferences
     var showFloorGrid by mutableStateOf(true)
+    var showRailLabels by mutableStateOf(true) // User prefers Icons + Labels by default!
+    var stylusOnlyMode by mutableStateOf(defaultStylusOnly)
+    var rightDockExpanded by mutableStateOf(true)
+    var inspectorExpanded by mutableStateOf(true)
+    var layersExpanded by mutableStateOf(true)
 
     var viewportAspect by mutableFloatStateOf(
         ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH.toFloat() / ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT.toFloat(),
@@ -123,16 +160,15 @@ class StudioController(
 
     var solvedByCharId by mutableStateOf<Map<String, SolvedRig3D>>(emptyMap())
         private set
-
     var scenesByCharId by mutableStateOf<Map<String, ProjectedRigScene>>(emptyMap())
+        private set
+    var solvedByFormId by mutableStateOf<Map<String, SolvedCustomForm3D>>(emptyMap())
         private set
 
     var toastMessage by mutableStateOf<String?>(null)
         private set
-    var isAiBusy by mutableStateOf(false)
-        private set
-    var stylusOnlyMode by mutableStateOf(defaultStylusOnly)
 
+    // Preserved Gemini API settings for future Turnaround / AI features
     var apiKeyConfigured by mutableStateOf(!apiKeyProvider.getApiKey().isNullOrBlank())
         private set
     var apiTestStatus by mutableStateOf<String?>(null)
@@ -155,24 +191,23 @@ class StudioController(
 
     private val undoStack = ArrayDeque<List<StudioLayerItem>>()
     private val redoStack = ArrayDeque<List<StudioLayerItem>>()
-    private var idCounter by mutableIntStateOf(2)
+    private val assetUndoStack = ArrayDeque<CustomFormBlueprint>()
+    private var idCounter by mutableIntStateOf(3)
     private var strokeCounter by mutableIntStateOf(1)
     private var toastJob: Job? = null
-    private var previousNonEraserMode: StudioToolMode = StudioToolMode.PEN
+    private var previousNonEraserTool: SceneToolMode = SceneToolMode.PEN
 
     init {
-        rebuildAllCharacterScenes()
+        rebuildAll3DScenes()
+        rebuildAssetEditorScene()
         scope.launch {
             refreshCharacters()
+            refreshCustomForms()
         }
     }
 
-    fun getCurrentApiKey(): String = apiKeyProvider.getApiKey().orEmpty()
-
-    private fun activeMentorRepository(): AiMentorRepository =
-        if (!apiKeyProvider.getApiKey().isNullOrBlank()) onlineRepository else offlineRepository
-
-    fun isUsingOfflineMock(): Boolean = apiKeyProvider.getApiKey().isNullOrBlank()
+    fun activeCamera(): CameraSpec =
+        if (screenMode == EditorScreenMode.ASSET_EDITOR) assetEditorCamera else viewCamera
 
     fun blueprintForId(id: String): CharacterBlueprint =
         savedCharacters.firstOrNull { it.id == id }
@@ -181,38 +216,71 @@ class StudioController(
 
     fun activeItem(): StudioLayerItem? = LayerTreeOps.findById(layerTree, activeItemId)
 
-    /** Resolves the target Sketch layer for drawing/erasing (active item if Sketch, else sibling in same folder, else first Sketch). */
+    fun activeParentAsset(): StudioLayerItem? = LayerTreeOps.findParentAsset(layerTree, activeItemId)
+
     fun targetSketchLayer(): SketchLayerItem? {
-        val active = activeItem()
-        if (active is SketchLayerItem) return active
-        val folder = LayerTreeOps.findParentFolder(layerTree, activeItemId)
-        folder?.children?.filterIsInstance<SketchLayerItem>()?.lastOrNull()?.let { return it }
-        return LayerTreeOps.allLeaves(layerTree).filterIsInstance<SketchLayerItem>().lastOrNull()
+        val act = activeItem()
+        if (act is SketchLayerItem) return act
+        return layerTree.filterIsInstance<SketchLayerItem>().lastOrNull()
     }
 
-    /** Resolves the target 3D Character layer for joint dragging or Pose-to-Sketch (active item if Char3D, else sibling in same folder, else first Char3D). */
+    fun targetChildSketchPlane(): ChildSketchPlaneItem? = activeItem() as? ChildSketchPlaneItem
+
     fun targetCharacterLayer(): Character3DLayerItem? {
-        val active = activeItem()
-        if (active is Character3DLayerItem) return active
-        val folder = LayerTreeOps.findParentFolder(layerTree, activeItemId)
-        folder?.children?.filterIsInstance<Character3DLayerItem>()?.lastOrNull()?.let { return it }
-        return LayerTreeOps.allLeaves(layerTree).filterIsInstance<Character3DLayerItem>().lastOrNull()
+        val act = activeItem()
+        if (act is Character3DLayerItem) return act
+        val parent = activeParentAsset()
+        if (parent is Character3DLayerItem) return parent
+        return layerTree.filterIsInstance<Character3DLayerItem>().lastOrNull()
     }
 
-    fun editingCharacterLayer(): Character3DLayerItem? =
-        editingCharacterLayerId?.let { LayerTreeOps.findById(layerTree, it) as? Character3DLayerItem }
-            ?: targetCharacterLayer()
+    fun targetCustomFormLayer(): CustomFormLayerItem? {
+        val act = activeItem()
+        if (act is CustomFormLayerItem) return act
+        val parent = activeParentAsset()
+        if (parent is CustomFormLayerItem) return parent
+        return layerTree.filterIsInstance<CustomFormLayerItem>().lastOrNull()
+    }
 
-    fun hasActiveSketchStrokes(): Boolean = targetSketchLayer()?.strokes?.isNotEmpty() == true
+    fun availableJointIdsForAsset(asset: StudioLayerItem?): List<String> = when (asset) {
+        is Character3DLayerItem -> listOf(
+            JointId.CRANIUM.name,
+            JointId.THORACIC.name,
+            JointId.PELVIS_ROOT.name,
+            JointId.SHOULDER_L.name,
+            JointId.ELBOW_L.name,
+            JointId.WRIST_L.name,
+            JointId.SHOULDER_R.name,
+            JointId.ELBOW_R.name,
+            JointId.WRIST_R.name,
+            JointId.KNEE_L.name,
+            JointId.ANKLE_L.name,
+            JointId.KNEE_R.name,
+            JointId.ANKLE_R.name,
+        )
+        is CustomFormLayerItem -> asset.blueprint.nodes.map { it.id }
+        else -> emptyList()
+    }
 
-    fun showToast(message: String, durationMs: Long = 1200L) {
+    fun jointWorldFramesForAsset(asset: StudioLayerItem?): Map<String, JointWorldFrame> = when (asset) {
+        is Character3DLayerItem -> solvedByCharId[asset.id]?.allJointWorldFrames(asset.scale) ?: emptyMap()
+        is CustomFormLayerItem -> solvedByFormId[asset.id]?.framesByNodeId ?: emptyMap()
+        else -> emptyMap()
+    }
+
+    fun resolveSketchPlaneFrame(sketch: ChildSketchPlaneItem): SketchPlaneWorldFrame? {
+        val parent = LayerTreeOps.findById(layerTree, sketch.parentAssetId) ?: return null
+        val frames = jointWorldFramesForAsset(parent)
+        val jf = frames[sketch.anchorJointId] ?: frames.values.firstOrNull() ?: return null
+        return SketchPlaneEngine.computePlaneWorldFrame(sketch, jf)
+    }
+
+    fun showToast(message: String, durationMs: Long = 1400L) {
         toastMessage = message
         toastJob?.cancel()
         toastJob = scope.launch {
             delay(durationMs)
-            if (toastMessage == message) {
-                toastMessage = null
-            }
+            if (toastMessage == message) toastMessage = null
         }
     }
 
@@ -221,460 +289,805 @@ class StudioController(
         toastMessage = null
     }
 
+    fun updateViewportAspect(aspect: Float) {
+        if (aspect.isFinite() && aspect > 0.2f && kotlin.math.abs(aspect - viewportAspect) > 0.005f) {
+            viewportAspect = aspect
+            rebuildAll3DScenes()
+        }
+    }
+
+    // ---- Left Rail Tool Selection (Tap Active Tool Again -> Deselect to NONE!) ----
+
+    fun toggleSceneTool(tool: SceneToolMode) {
+        pickingJointForSketchId = null
+        if (sceneTool == tool) {
+            sceneTool = SceneToolMode.NONE
+            activeTransformAxis = null
+            selectedJoint = null
+            showToast("Deselected")
+            return
+        }
+        if (tool == SceneToolMode.ERASER && sceneTool != SceneToolMode.ERASER) {
+            previousNonEraserTool = sceneTool
+        } else if (tool != SceneToolMode.ERASER) {
+            previousNonEraserTool = tool
+        }
+        sceneTool = tool
+        activeTransformAxis = when (tool) {
+            SceneToolMode.MOVE -> TransformAxis.ALL
+            SceneToolMode.ROTATE -> TransformAxis.Y
+            SceneToolMode.SCALE -> TransformAxis.S
+            else -> null
+        }
+        if (tool != SceneToolMode.ADJUST) {
+            selectedJoint = null
+        }
+    }
+
+    fun toggleAssetTool(tool: AssetToolMode) {
+        assetTool = if (assetTool == tool) AssetToolMode.NONE else tool
+        if (assetTool == AssetToolMode.NONE) showToast("Deselected")
+    }
+
+    fun deselectAll() {
+        activeItemId = null
+        sceneTool = SceneToolMode.NONE
+        activeTransformAxis = null
+        selectedJoint = null
+        selectedCustomJointId = null
+        pickingJointForSketchId = null
+        showToast("Deselected")
+    }
+
     fun toggleFloorGrid() {
         showFloorGrid = !showFloorGrid
         showToast(if (showFloorGrid) "Floor Grid ON" else "Floor Grid OFF")
     }
 
-    fun selectPenMode() {
-        toolMode = StudioToolMode.PEN
-        previousNonEraserMode = StudioToolMode.PEN
-        selectedJoint = null
-        targetSketchLayer()?.let { activeItemId = it.id }
-    }
+    // ---- Single Clean Finger-Navigated View (1-Finger Rotate, 2-Finger Pan, Pinch Zoom) ----
 
-    fun selectEraserMode() {
-        if (toolMode != StudioToolMode.ERASER) {
-            previousNonEraserMode = toolMode
-        }
-        toolMode = StudioToolMode.ERASER
-        selectedJoint = null
-        targetSketchLayer()?.let { activeItemId = it.id }
-    }
-
-    fun activeViewFolder(): LayerFolderItem? {
-        val id = activeViewFolderId
-        if (id != null) {
-            (LayerTreeOps.findById(layerTree, id) as? LayerFolderItem)?.let { return it }
-        }
-        return layerTree.filterIsInstance<LayerFolderItem>().firstOrNull()
-    }
-
-    fun activeFolderCamera(): CameraSpec =
-        activeViewFolder()?.savedCamera ?: defaultFolderCamera(CharacterPresets.Natural75)
-
-    fun effectiveViewportCamera(): CameraSpec =
-        sceneInspectCamera ?: activeFolderCamera()
-
-    fun isInspectingScene(): Boolean = sceneInspectCamera != null
-
-    fun jumpToFolderView(folderId: String) {
-        val folder = LayerTreeOps.findById(layerTree, folderId) as? LayerFolderItem ?: return
-        activeViewFolderId = folder.id
-        sceneInspectCamera = null
-        if (toolMode == StudioToolMode.ORBIT) {
-            toolMode = StudioToolMode.PEN
-        }
-        rebuildAllCharacterScenes()
-        showToast("Camera: ${folder.name} (${folder.savedCamera.yawDeg.toInt()}°)")
-    }
-
-    fun returnToActiveFolderView() {
-        sceneInspectCamera = null
-        if (toolMode == StudioToolMode.ORBIT) {
-            toolMode = StudioToolMode.PEN
-        }
-        rebuildAllCharacterScenes()
-        val folderName = activeViewFolder()?.name ?: "Folder"
-        showToast("Returned to $folderName camera")
-    }
-
-    fun selectTransformMode() {
-        if (toolMode == StudioToolMode.TRANSFORM) {
-            toolMode = StudioToolMode.PEN
+    fun orbitActiveView(deltaYawDeg: Float, deltaPitchDeg: Float) {
+        if (screenMode == EditorScreenMode.ASSET_EDITOR) {
+            assetEditorCamera = assetEditorCamera.copy(
+                yawDeg = normalizeDeg(assetEditorCamera.yawDeg + deltaYawDeg),
+                pitchDeg = (assetEditorCamera.pitchDeg + deltaPitchDeg).coerceIn(-80f, 80f),
+                rollDeg = 0f,
+            )
             return
         }
-        toolMode = StudioToolMode.TRANSFORM
-        selectedJoint = null
-    }
-
-    fun selectOrbitMode() {
-        if (toolMode == StudioToolMode.ORBIT) {
-            toolMode = StudioToolMode.PEN
-            return
+        if (editingFlatSketchId != null) {
+            editingFlatSketchId = null
+            savedViewBeforeFlat = null
         }
-        toolMode = StudioToolMode.ORBIT
-        selectedJoint = null
-        if (sceneInspectCamera == null) {
-            sceneInspectCamera = activeFolderCamera()
-        }
-        rebuildAllCharacterScenes()
-    }
-
-    fun orbitWholeScene(deltaYawDeg: Float, deltaPitchDeg: Float) {
-        val base = effectiveViewportCamera()
-        sceneInspectCamera = base.copy(
-            yawDeg = ((base.yawDeg + deltaYawDeg + 540f) % 360f) - 180f,
-            pitchDeg = (base.pitchDeg + deltaPitchDeg).coerceIn(-80f, 80f),
+        viewCamera = viewCamera.copy(
+            yawDeg = normalizeDeg(viewCamera.yawDeg + deltaYawDeg),
+            pitchDeg = (viewCamera.pitchDeg + deltaPitchDeg).coerceIn(-80f, 80f),
+            rollDeg = 0f,
         )
-        rebuildAllCharacterScenes()
+        rebuildAll3DScenes()
     }
 
-    fun panWholeScene(deltaCanvasX: Float, deltaCanvasY: Float, canvasW: Float, canvasH: Float) {
-        val base = effectiveViewportCamera()
+    fun panActiveView(deltaCanvasX: Float, deltaCanvasY: Float, canvasW: Float, canvasH: Float) {
+        val base = activeCamera()
         val cam = base.toOrbitCamera(viewportAspect)
         val deltaNorm = Vec2(
             x = -deltaCanvasX / canvasW.coerceAtLeast(1f),
             y = -deltaCanvasY / canvasH.coerceAtLeast(1f),
         )
         val worldDelta = cam.unprojectScreenDelta(deltaNorm, base.distance)
-        sceneInspectCamera = base.copy(
-            targetX = (base.targetX + worldDelta.x).coerceIn(-12f, 12f),
-            targetY = (base.targetY + worldDelta.y).coerceIn(-4f, 14f),
-            targetZ = (base.targetZ + worldDelta.z).coerceIn(-12f, 12f),
+        val next = base.copy(
+            targetX = (base.targetX + worldDelta.x).coerceIn(-16f, 16f),
+            targetY = (base.targetY + worldDelta.y).coerceIn(-6f, 16f),
+            targetZ = (base.targetZ + worldDelta.z).coerceIn(-16f, 16f),
         )
-        rebuildAllCharacterScenes()
-    }
-
-    fun zoomWholeScene(zoomRatio: Float) {
-        if (!zoomRatio.isFinite() || zoomRatio <= 0.05f) return
-        val base = effectiveViewportCamera()
-        val nextDist = (base.distance / zoomRatio).coerceIn(3.0f, 32.0f)
-        sceneInspectCamera = base.copy(distance = nextDist)
-        rebuildAllCharacterScenes()
-    }
-
-    fun panActiveLayer(deltaCanvasX: Float, deltaCanvasY: Float, canvasW: Float, canvasH: Float) {
-        val active = activeItem() ?: return
-        val cam = effectiveViewportCamera().toOrbitCamera(viewportAspect)
-        val deltaNorm = Vec2(deltaCanvasX / canvasW.coerceAtLeast(1f), deltaCanvasY / canvasH.coerceAtLeast(1f))
-        val worldDelta = cam.unprojectScreenDelta(deltaNorm, effectiveViewportCamera().distance)
-
-        fun applyPan(item: StudioLayerItem): StudioLayerItem = when (item) {
-            is SketchLayerItem -> item.copy(
-                transform = item.transform.copy(
-                    offsetX = (item.transform.offsetX + deltaCanvasX).coerceIn(-canvasW, canvasW),
-                    offsetY = (item.transform.offsetY + deltaCanvasY).coerceIn(-canvasH, canvasH),
-                ),
-            )
-            is Character3DLayerItem -> item.copy(
-                pose = item.pose.copy(
-                    rootPosition = Vec3(
-                        x = (item.pose.rootPosition.x + worldDelta.x).coerceIn(-12f, 12f),
-                        y = (item.pose.rootPosition.y + worldDelta.y).coerceIn(-8f, 10f),
-                        z = (item.pose.rootPosition.z + worldDelta.z).coerceIn(-12f, 12f),
-                    ),
-                ),
-            )
-            is LayerFolderItem -> item.copy(children = item.children.map(::applyPan))
-        }
-
-        layerTree = LayerTreeOps.updateById(layerTree, active.id, ::applyPan)
-        rebuildAllCharacterScenes()
-    }
-
-    fun scaleActiveLayer(scaleRatio: Float) {
-        if (!scaleRatio.isFinite() || scaleRatio <= 0.05f) return
-        val active = activeItem() ?: return
-
-        fun applyScale(item: StudioLayerItem): StudioLayerItem = when (item) {
-            is SketchLayerItem -> item.copy(
-                transform = item.transform.copy(scale = (item.transform.scale * scaleRatio).coerceIn(0.2f, 4.0f)),
-            )
-            is Character3DLayerItem -> item.copy(
-                scale = (item.scale * scaleRatio).coerceIn(0.25f, 3.5f),
-            )
-            is LayerFolderItem -> item.copy(children = item.children.map(::applyScale))
-        }
-
-        layerTree = LayerTreeOps.updateById(layerTree, active.id, ::applyScale)
-        rebuildAllCharacterScenes()
-    }
-
-    fun rotateActiveLayer(deltaXDeg: Float, deltaYDeg: Float) {
-        val active = activeItem() ?: return
-
-        fun applyRotate(item: StudioLayerItem): StudioLayerItem = when (item) {
-            is SketchLayerItem -> item.copy(
-                transform = item.transform.copy(
-                    rotationDeg = ((item.transform.rotationDeg + deltaXDeg + 540f) % 360f) - 180f,
-                ),
-            )
-            is Character3DLayerItem -> {
-                val cur = item.pose.rotationFor(JointId.PELVIS_ROOT)
-                val nextRot = JointRomConstraints.clamp(
-                    JointId.PELVIS_ROOT,
-                    EulerAngles(
-                        pitchDeg = cur.pitchDeg + deltaYDeg,
-                        yawDeg = cur.yawDeg + deltaXDeg,
-                        rollDeg = cur.rollDeg,
-                    ),
-                )
-                item.copy(
-                    pose = item.pose.copy(
-                        jointRotations = item.pose.jointRotations + (JointId.PELVIS_ROOT to nextRot),
-                    ),
-                )
+        if (screenMode == EditorScreenMode.ASSET_EDITOR) {
+            assetEditorCamera = next
+        } else {
+            if (editingFlatSketchId != null) {
+                editingFlatSketchId = null
+                savedViewBeforeFlat = null
             }
-            is LayerFolderItem -> item.copy(children = item.children.map(::applyRotate))
+            viewCamera = next
+            rebuildAll3DScenes()
         }
-
-        layerTree = LayerTreeOps.updateById(layerTree, active.id, ::applyRotate)
-        rebuildAllCharacterScenes()
     }
 
-    fun resetActiveLayerTransform() {
-        val active = activeItem() ?: return
-        fun applyReset(item: StudioLayerItem): StudioLayerItem = when (item) {
-            is SketchLayerItem -> item.copy(transform = LayerTransform())
-            is Character3DLayerItem -> item.copy(
-                scale = 1.0f,
-                pose = item.pose.copy(
-                    rootPosition = Vec3.ZERO,
-                    jointRotations = item.pose.jointRotations - JointId.PELVIS_ROOT,
-                ),
-            )
-            is LayerFolderItem -> item.copy(children = item.children.map(::applyReset))
+    fun zoomActiveView(zoomRatio: Float) {
+        if (!zoomRatio.isFinite() || zoomRatio <= 0.05f) return
+        val base = activeCamera()
+        val next = base.copy(distance = (base.distance / zoomRatio).coerceIn(2.2f, 34f))
+        if (screenMode == EditorScreenMode.ASSET_EDITOR) {
+            assetEditorCamera = next
+        } else {
+            viewCamera = next
+            rebuildAll3DScenes()
         }
-        commitTreeChange(LayerTreeOps.updateById(layerTree, active.id, ::applyReset))
-        showToast("Reset transform: ${active.name}")
     }
 
-    fun previewSceneViewYaw(yawDeg: Float, label: String) {
-        val base = effectiveViewportCamera()
-        sceneInspectCamera = base.copy(yawDeg = yawDeg, pitchDeg = 0f)
-        rebuildAllCharacterScenes()
-        showToast("Preview: $label (unsaved)")
+    fun resetActiveView() {
+        if (screenMode == EditorScreenMode.ASSET_EDITOR) {
+            assetEditorCamera = CameraSpec(yawDeg = 28f, pitchDeg = 14f, distance = 7.4f, fovDeg = 38f, targetX = 0f, targetY = 0.5f, targetZ = 0f)
+        } else {
+            editingFlatSketchId = null
+            savedViewBeforeFlat = null
+            viewCamera = defaultSceneCamera()
+            rebuildAll3DScenes()
+        }
+        showToast("Reset View")
     }
 
-    fun requestSaveInspectCameraToFolder(reason: String = "Update folder camera") {
-        val folder = activeViewFolder() ?: return
-        val proposed = sceneInspectCamera ?: return
-        pendingFolderCameraChange = PendingFolderCameraChange(
-            folderId = folder.id,
-            folderName = folder.name,
-            currentCamera = folder.savedCamera,
-            proposedCamera = proposed,
-            reason = reason,
+    // ---- Fusion 360 Child Sketch Plane Operations ----
+
+    fun addChildSketchToAsset(parentAssetId: String) {
+        val parent = LayerTreeOps.findById(layerTree, parentAssetId) ?: return
+        val defaultJoint = when (parent) {
+            is Character3DLayerItem -> JointId.CRANIUM.name
+            is CustomFormLayerItem -> parent.blueprint.nodes.firstOrNull()?.id ?: "Root"
+            else -> return
+        }
+        val n = idCounter++
+        val newSketch = ChildSketchPlaneItem(
+            id = "csketch_$n",
+            name = "Sketch Plane $n",
+            visible = true,
+            opacity = 0.96f,
+            parentAssetId = parentAssetId,
+            anchorJointId = defaultJoint,
+            relPos = Vec3(0f, 0f, 0.44f),
+        )
+        commitTreeChange(LayerTreeOps.addChildSketch(layerTree, parentAssetId, newSketch))
+        activeItemId = newSketch.id
+        pickingJointForSketchId = newSketch.id
+        showToast("Tap any glowing body part to anchor ${newSketch.name}!")
+    }
+
+    fun startPickJointForSketch(sketchId: String) {
+        pickingJointForSketchId = if (pickingJointForSketchId == sketchId) null else sketchId
+        if (pickingJointForSketchId != null) {
+            showToast("Tap any glowing joint on the 3D asset with S-Pen")
+        }
+    }
+
+    fun assignSketchAnchorJoint(sketchId: String, jointId: String) {
+        pickingJointForSketchId = null
+        commitTreeChange(
+            LayerTreeOps.updateById(layerTree, sketchId) { item ->
+                if (item is ChildSketchPlaneItem) item.copy(anchorJointId = jointId) else item
+            },
+        )
+        showToast("Anchored to $jointId")
+    }
+
+    fun enterSketchFlatEdit(sketchId: String) {
+        val sketch = LayerTreeOps.findById(layerTree, sketchId) as? ChildSketchPlaneItem ?: return
+        val plane = resolveSketchPlaneFrame(sketch) ?: return
+        if (editingFlatSketchId == null) {
+            savedViewBeforeFlat = viewCamera
+        }
+        activeItemId = sketch.id
+        pickingJointForSketchId = null
+        editingFlatSketchId = sketch.id
+        viewCamera = SketchPlaneEngine.computeLookAtPlaneCamera(plane)
+        sceneTool = SceneToolMode.PEN
+        rebuildAll3DScenes()
+        showToast("Flat Edit: ${sketch.name} (${sketch.anchorJointId}) — Draw with S-Pen!")
+    }
+
+    fun exitSketchFlatEdit() {
+        editingFlatSketchId = null
+        savedViewBeforeFlat?.let {
+            viewCamera = it
+            savedViewBeforeFlat = null
+        }
+        rebuildAll3DScenes()
+        showToast("Finished Sketch — back to 3D view")
+    }
+
+    fun setSketchPlaneOrientationPreset(sketchId: String, preset: String) {
+        val sketch = LayerTreeOps.findById(layerTree, sketchId) as? ChildSketchPlaneItem ?: return
+        val parent = LayerTreeOps.findById(layerTree, sketch.parentAssetId)
+        val frames = jointWorldFramesForAsset(parent)
+        val jf = frames[sketch.anchorJointId] ?: frames.values.firstOrNull()
+        val (nextPos, nextRot) = when (preset) {
+            "front" -> Vec3(0f, 0f, 0.44f) to EulerAngles(0f, 0f, 0f)
+            "side" -> Vec3(0.48f, 0f, 0f) to EulerAngles(0f, 90f, 0f)
+            "top" -> Vec3(0f, 0.52f, 0f) to EulerAngles(-90f, 0f, 0f)
+            "view" -> {
+                val rot = if (jf != null) {
+                    SketchPlaneEngine.alignPlaneRotationToCamera(jf, viewCamera.toOrbitCamera(viewportAspect))
+                } else {
+                    sketch.relRot
+                }
+                sketch.relPos to rot
+            }
+            else -> return
+        }
+        commitTreeChange(
+            LayerTreeOps.updateById(layerTree, sketchId) { item ->
+                if (item is ChildSketchPlaneItem) item.copy(relPos = nextPos, relRot = nextRot) else item
+            },
+        )
+        showToast("Plane orientation: $preset")
+    }
+
+    fun addPlaneStrokeUV(sketchId: String, us: FloatArray, vs: FloatArray, pressures: FloatArray) {
+        if (us.isEmpty()) return
+        val stroke = PlaneStrokeUV(
+            id = "ps_${currentEpochMillis()}_${strokeCounter++}",
+            us = us,
+            vs = vs,
+            pressures = pressures,
+        )
+        commitTreeChange(
+            LayerTreeOps.updateById(layerTree, sketchId) { item ->
+                if (item is ChildSketchPlaneItem) item.copy(planeStrokes = item.planeStrokes + stroke, visible = true) else item
+            },
         )
     }
 
-    fun confirmFolderCameraChange() {
-        val pending = pendingFolderCameraChange ?: return
-        pendingFolderCameraChange = null
+    fun erasePlaneStrokeAtUV(sketchId: String, u: Float, v: Float, radiusUV: Float = 0.10f) {
+        val sketch = LayerTreeOps.findById(layerTree, sketchId) as? ChildSketchPlaneItem ?: return
+        val rSq = radiusUV * radiusUV
+        val remaining = sketch.planeStrokes.filterNot { st ->
+            var hit = false
+            for (i in 0 until st.pointCount) {
+                val du = st.us[i] - u
+                val dv = st.vs[i] - v
+                if (du * du + dv * dv <= rSq) {
+                    hit = true
+                    break
+                }
+            }
+            hit
+        }
+        if (remaining.size != sketch.planeStrokes.size) {
+            commitTreeChange(
+                LayerTreeOps.updateById(layerTree, sketchId) { item ->
+                    if (item is ChildSketchPlaneItem) item.copy(planeStrokes = remaining) else item
+                },
+            )
+        }
+    }
+
+    fun clearActiveSketchStrokes() {
+        when (val act = activeItem()) {
+            is ChildSketchPlaneItem -> {
+                if (act.planeStrokes.isEmpty()) return
+                commitTreeChange(
+                    LayerTreeOps.updateById(layerTree, act.id) {
+                        if (it is ChildSketchPlaneItem) it.copy(planeStrokes = emptyList()) else it
+                    },
+                )
+                showToast("Cleared ${act.name}")
+            }
+            is SketchLayerItem -> {
+                if (act.strokes.isEmpty()) return
+                commitTreeChange(
+                    LayerTreeOps.updateById(layerTree, act.id) {
+                        if (it is SketchLayerItem) it.copy(strokes = emptyList()) else it
+                    },
+                )
+                showToast("Cleared ${act.name}")
+            }
+            else -> Unit
+        }
+    }
+
+    // ---- Direct Unity Inspector & Gizmo Transform Setters ----
+
+    fun updateActiveItemLive(transform: (StudioLayerItem) -> StudioLayerItem) {
+        val id = activeItemId ?: return
+        layerTree = LayerTreeOps.updateById(layerTree, id, transform)
+        rebuildAll3DScenes()
+    }
+
+    fun setCharacterTransform(
+        charId: String,
+        pos: Vec3? = null,
+        rootRot: EulerAngles? = null,
+        scale: Float? = null,
+    ) {
+        layerTree = LayerTreeOps.updateById(layerTree, charId) { item ->
+            if (item is Character3DLayerItem) {
+                val nextPose = item.pose.copy(
+                    rootPosition = pos ?: item.pose.rootPosition,
+                    jointRotations = if (rootRot != null) {
+                        item.pose.jointRotations + (JointId.PELVIS_ROOT to JointRomConstraints.clamp(JointId.PELVIS_ROOT, rootRot))
+                    } else item.pose.jointRotations,
+                )
+                item.copy(pose = nextPose, scale = (scale ?: item.scale).coerceIn(0.25f, 3.5f))
+            } else item
+        }
+        rebuildAll3DScenes()
+    }
+
+    fun setCustomFormTransform(
+        formId: String,
+        pos: Vec3? = null,
+        rot: EulerAngles? = null,
+        scale: Float? = null,
+    ) {
+        layerTree = LayerTreeOps.updateById(layerTree, formId) { item ->
+            if (item is CustomFormLayerItem) {
+                item.copy(
+                    rootPosition = pos ?: item.rootPosition,
+                    rootRotation = rot ?: item.rootRotation,
+                    scale = (scale ?: item.scale).coerceIn(0.2f, 4.0f),
+                )
+            } else item
+        }
+        rebuildAll3DScenes()
+    }
+
+    fun setCustomFormJointRotation(formId: String, nodeId: String, euler: EulerAngles) {
+        layerTree = LayerTreeOps.updateById(layerTree, formId) { item ->
+            if (item is CustomFormLayerItem) {
+                item.copy(jointRotOverrides = item.jointRotOverrides + (nodeId to euler))
+            } else item
+        }
+        rebuildAll3DScenes()
+    }
+
+    fun setChildSketchRelativeTransform(
+        sketchId: String,
+        relPos: Vec3? = null,
+        relRot: EulerAngles? = null,
+        relScale: Float? = null,
+    ) {
+        layerTree = LayerTreeOps.updateById(layerTree, sketchId) { item ->
+            if (item is ChildSketchPlaneItem) {
+                item.copy(
+                    relPos = relPos ?: item.relPos,
+                    relRot = relRot ?: item.relRot,
+                    relScale = (relScale ?: item.relScale).coerceIn(0.2f, 4.0f),
+                )
+            } else item
+        }
+    }
+
+    fun setStandaloneSketchTransform(sketchId: String, transform: LayerTransform) {
+        layerTree = LayerTreeOps.updateById(layerTree, sketchId) { item ->
+            if (item is SketchLayerItem) item.copy(transform = transform) else item
+        }
+    }
+
+    fun setSelectedCharacterJointRotation(charId: String, jointId: JointId, euler: EulerAngles) {
+        val clamped = JointRomConstraints.clamp(jointId, euler)
+        layerTree = LayerTreeOps.updateById(layerTree, charId) { item ->
+            if (item is Character3DLayerItem) {
+                item.copy(pose = item.pose.copy(jointRotations = item.pose.jointRotations + (jointId to clamped)))
+            } else item
+        }
+        rebuildAll3DScenes()
+    }
+
+    fun resetActiveItemTransform() {
+        val act = activeItem() ?: return
         commitTreeChange(
-            LayerTreeOps.updateById(layerTree, pending.folderId) { item ->
-                if (item is LayerFolderItem) {
-                    item.copy(
-                        savedCamera = pending.proposedCamera,
-                        children = item.children.map { child ->
-                            if (child is Character3DLayerItem) {
-                                child.copy(pose = child.pose.copy(camera = pending.proposedCamera, lockedDrawingCamera = null))
-                            } else {
-                                child
-                            }
-                        },
+            LayerTreeOps.updateById(layerTree, act.id) { item ->
+                when (item) {
+                    is Character3DLayerItem -> item.copy(
+                        scale = 1f,
+                        pose = item.pose.copy(
+                            rootPosition = Vec3.ZERO,
+                            jointRotations = item.pose.jointRotations - JointId.PELVIS_ROOT,
+                        ),
                     )
-                } else {
-                    item
+                    is CustomFormLayerItem -> item.copy(
+                        rootPosition = Vec3(0f, 1.8f, 0f),
+                        rootRotation = EulerAngles.ZERO,
+                        scale = 1f,
+                    )
+                    is ChildSketchPlaneItem -> item.copy(
+                        relPos = Vec3(0f, 0f, 0.44f),
+                        relRot = EulerAngles.ZERO,
+                        relScale = 1f,
+                    )
+                    is SketchLayerItem -> item.copy(transform = LayerTransform())
                 }
             },
         )
-        activeViewFolderId = pending.folderId
-        sceneInspectCamera = null
-        if (toolMode == StudioToolMode.ORBIT) {
-            toolMode = StudioToolMode.ADJUST
-        }
-        rebuildAllCharacterScenes()
-        showToast("Saved camera for ${pending.folderName}")
+        showToast("Reset transform: ${act.name}")
     }
 
-    fun cancelFolderCameraChange() {
-        pendingFolderCameraChange = null
-    }
+    // ---- S-Pen Gizmo Dragging (Axis-Constrained Move / Rotate / Scale) ----
 
-    fun selectAdjustMode() {
-        toolMode = StudioToolMode.ADJUST
-        previousNonEraserMode = StudioToolMode.ADJUST
-        targetCharacterLayer()?.let { charLayer ->
-            activeItemId = charLayer.id
-            if (!charLayer.visible) {
-                toggleItemVisibility(charLayer.id)
-            }
-        }
-    }
+    fun dragActiveItemByGizmo(deltaCanvasX: Float, deltaCanvasY: Float, canvasW: Float, canvasH: Float) {
+        val act = activeItem() ?: return
+        val axis = activeTransformAxis
+        val dxWorld = deltaCanvasX * 0.008f
+        val dyWorld = -deltaCanvasY * 0.008f
 
-    fun selectLayerItem(id: String) {
-        val item = LayerTreeOps.findById(layerTree, id) ?: return
-        activeItemId = item.id
-        LayerTreeOps.findParentFolder(layerTree, item.id)?.let { parent ->
-            if (activeViewFolderId != parent.id) {
-                activeViewFolderId = parent.id
-                if (sceneInspectCamera == null) {
-                    rebuildAllCharacterScenes()
+        when (sceneTool) {
+            SceneToolMode.MOVE -> when (act) {
+                is Character3DLayerItem -> {
+                    val p = act.pose.rootPosition
+                    val next = when (axis) {
+                        TransformAxis.X -> p.copy(x = (p.x + dxWorld).coerceIn(-12f, 12f))
+                        TransformAxis.Y -> p.copy(y = (p.y + dyWorld).coerceIn(-6f, 10f))
+                        TransformAxis.Z -> p.copy(z = (p.z + dxWorld).coerceIn(-12f, 12f))
+                        else -> Vec3((p.x + dxWorld).coerceIn(-12f, 12f), (p.y + dyWorld).coerceIn(-6f, 10f), p.z)
+                    }
+                    setCharacterTransform(act.id, pos = next)
                 }
-            }
-        }
-        when (item) {
-            is SketchLayerItem -> {
-                selectedJoint = null
-                if (toolMode == StudioToolMode.ADJUST) {
-                    toolMode = StudioToolMode.PEN
+                is CustomFormLayerItem -> {
+                    val p = act.rootPosition
+                    val next = when (axis) {
+                        TransformAxis.X -> p.copy(x = (p.x + dxWorld).coerceIn(-12f, 12f))
+                        TransformAxis.Y -> p.copy(y = (p.y + dyWorld).coerceIn(-6f, 10f))
+                        TransformAxis.Z -> p.copy(z = (p.z + dxWorld).coerceIn(-12f, 12f))
+                        else -> Vec3((p.x + dxWorld).coerceIn(-12f, 12f), (p.y + dyWorld).coerceIn(-6f, 10f), p.z)
+                    }
+                    setCustomFormTransform(act.id, pos = next)
                 }
-            }
-            is Character3DLayerItem -> {
-                if (toolMode != StudioToolMode.TRANSFORM && toolMode != StudioToolMode.ORBIT) {
-                    toolMode = StudioToolMode.ADJUST
+                is ChildSketchPlaneItem -> {
+                    val p = act.relPos
+                    val next = when (axis) {
+                        TransformAxis.X -> p.copy(x = (p.x + dxWorld * 0.7f).coerceIn(-5f, 5f))
+                        TransformAxis.Y -> p.copy(y = (p.y + dyWorld * 0.7f).coerceIn(-5f, 5f))
+                        TransformAxis.Z -> p.copy(z = (p.z + dxWorld * 0.7f).coerceIn(-5f, 5f))
+                        else -> Vec3((p.x + dxWorld * 0.7f).coerceIn(-5f, 5f), (p.y + dyWorld * 0.7f).coerceIn(-5f, 5f), p.z)
+                    }
+                    setChildSketchRelativeTransform(act.id, relPos = next)
                 }
-            }
-            is LayerFolderItem -> Unit
-        }
-    }
-
-    fun handleSPenAction(action: SPenButtonAction) {
-        when (action) {
-            SPenButtonAction.TOGGLE_ERASER -> {
-                if (toolMode == StudioToolMode.ERASER) {
-                    toolMode = previousNonEraserMode
-                    showToast(if (toolMode == StudioToolMode.ADJUST) "Adjust" else "Pen")
-                } else {
-                    previousNonEraserMode = toolMode
-                    toolMode = StudioToolMode.ERASER
-                    selectedJoint = null
-                    showToast("Eraser ON")
+                is SketchLayerItem -> {
+                    val t = act.transform
+                    val nx = if (axis == TransformAxis.Y) t.offsetX else (t.offsetX + deltaCanvasX).coerceIn(-canvasW, canvasW)
+                    val ny = if (axis == TransformAxis.X) t.offsetY else (t.offsetY + deltaCanvasY).coerceIn(-canvasH, canvasH)
+                    setStandaloneSketchTransform(act.id, t.copy(offsetX = nx, offsetY = ny))
                 }
             }
 
-            SPenButtonAction.UNDO -> {
-                val undone = undo()
-                showToast(if (undone) "Undo" else "Nothing to undo")
-            }
-
-            SPenButtonAction.TOGGLE_AI_OVERLAY -> {
-                val charLayer = targetCharacterLayer()
-                if (charLayer != null) {
-                    toggleItemVisibility(charLayer.id)
-                    val updated = LayerTreeOps.findById(layerTree, charLayer.id)
-                    showToast(if (updated?.visible == true) "${charLayer.name} ON" else "${charLayer.name} OFF")
+            SceneToolMode.ROTATE -> {
+                val chosen = axis?.takeIf { it == TransformAxis.X || it == TransformAxis.Y || it == TransformAxis.Z } ?: TransformAxis.Y
+                val dDeg = deltaCanvasX * 0.38f
+                val dPitch = deltaCanvasY * 0.34f
+                when (act) {
+                    is Character3DLayerItem -> {
+                        val cur = act.pose.rotationFor(JointId.PELVIS_ROOT)
+                        val next = when (chosen) {
+                            TransformAxis.X -> cur.copy(pitchDeg = (cur.pitchDeg + dPitch).coerceIn(-85f, 85f))
+                            TransformAxis.Z -> cur.copy(rollDeg = normalizeDeg(cur.rollDeg + dDeg))
+                            else -> cur.copy(yawDeg = normalizeDeg(cur.yawDeg + dDeg))
+                        }
+                        setCharacterTransform(act.id, rootRot = next)
+                    }
+                    is CustomFormLayerItem -> {
+                        val cur = act.rootRotation
+                        val next = when (chosen) {
+                            TransformAxis.X -> cur.copy(pitchDeg = (cur.pitchDeg + dPitch).coerceIn(-85f, 85f))
+                            TransformAxis.Z -> cur.copy(rollDeg = normalizeDeg(cur.rollDeg + dDeg))
+                            else -> cur.copy(yawDeg = normalizeDeg(cur.yawDeg + dDeg))
+                        }
+                        setCustomFormTransform(act.id, rot = next)
+                    }
+                    is ChildSketchPlaneItem -> {
+                        val cur = act.relRot
+                        val next = when (chosen) {
+                            TransformAxis.X -> cur.copy(pitchDeg = (cur.pitchDeg + dPitch).coerceIn(-90f, 90f))
+                            TransformAxis.Z -> cur.copy(rollDeg = normalizeDeg(cur.rollDeg + dDeg))
+                            else -> cur.copy(yawDeg = normalizeDeg(cur.yawDeg + dDeg))
+                        }
+                        setChildSketchRelativeTransform(act.id, relRot = next)
+                    }
+                    is SketchLayerItem -> {
+                        val t = act.transform
+                        setStandaloneSketchTransform(act.id, t.copy(rotationDeg = normalizeDeg(t.rotationDeg + dDeg)))
+                    }
                 }
             }
+
+            SceneToolMode.SCALE -> {
+                val factor = (1f + (deltaCanvasX - deltaCanvasY) * 0.0028f).coerceIn(0.85f, 1.15f)
+                when (act) {
+                    is Character3DLayerItem -> setCharacterTransform(act.id, scale = act.scale * factor)
+                    is CustomFormLayerItem -> setCustomFormTransform(act.id, scale = act.scale * factor)
+                    is ChildSketchPlaneItem -> setChildSketchRelativeTransform(act.id, relScale = act.relScale * factor)
+                    is SketchLayerItem -> setStandaloneSketchTransform(
+                        act.id,
+                        act.transform.copy(scale = (act.transform.scale * factor).coerceIn(0.2f, 4.0f)),
+                    )
+                }
+            }
+
+            else -> Unit
         }
     }
 
-    // ---- ibisPaint-style Folder & Layer Tree Operations ----
+    // ---- Assets Library -> Scene & Full-Screen Asset Editor ----
 
-    fun createCharacterFolder(blueprint: CharacterBlueprint = CharacterPresets.Natural75) {
+    fun addCharacterAssetToScene(blueprint: CharacterBlueprint) {
         val n = idCounter++
-        val existingFolders = layerTree.count { it is LayerFolderItem }
-        val xShift = when (existingFolders % 3) {
-            1 -> 2.1f
-            2 -> -2.1f
+        val count = layerTree.count { it is Character3DLayerItem }
+        val xShift = when (count % 3) {
+            1 -> 2.3f
+            2 -> -2.3f
             else -> 0f
         }
-        val initialPose = frontFacingNeutralPose(blueprint).let { base ->
-            base.copy(rootPosition = Vec3(xShift, 0f, 0f))
-        }
-        val charId = "char_$n"
-        val sketchId = "sketch_$n"
-        val folder = LayerFolderItem(
-            id = "folder_$n",
-            name = "Character ${existingFolders + 1}",
-            visible = true,
-            opacity = 1f,
-            expanded = true,
-            children = listOf(
-                Character3DLayerItem(
-                    id = charId,
-                    name = "3D ${blueprint.name}",
-                    visible = true,
-                    opacity = 0.72f,
-                    blueprintId = blueprint.id,
-                    pose = initialPose,
-                    showBaseForms = true,
-                ),
-                SketchLayerItem(
-                    id = sketchId,
-                    name = "Sketch ${existingFolders + 1}",
-                    visible = true,
-                    opacity = 1f,
-                    strokes = emptyList(),
-                ),
-            ),
-        )
-        commitTreeChange(layerTree + folder)
-        activeViewFolderId = folder.id
-        sceneInspectCamera = null
-        activeItemId = sketchId
-        toolMode = StudioToolMode.PEN
-        showToast("Added ${folder.name}")
-    }
-
-    fun addSketchLayer() {
-        val n = idCounter++
-        val parentFolder = LayerTreeOps.findParentFolder(layerTree, activeItemId)
-        val newLayer = SketchLayerItem(
-            id = "sketch_$n",
-            name = "Sketch $n",
-            visible = true,
-            opacity = 1f,
-        )
-        commitTreeChange(LayerTreeOps.addChildToFolderOrRoot(layerTree, parentFolder?.id, newLayer))
-        activeItemId = newLayer.id
-        toolMode = StudioToolMode.PEN
-    }
-
-    fun addCharacter3DLayer(blueprint: CharacterBlueprint = CharacterPresets.Natural75) {
-        val n = idCounter++
-        val parentFolder = LayerTreeOps.findParentFolder(layerTree, activeItemId)
-        val newChar = Character3DLayerItem(
+        val charItem = Character3DLayerItem(
             id = "char_$n",
-            name = "3D ${blueprint.name}",
+            name = "Character ${count + 1}",
             visible = true,
-            opacity = 0.72f,
+            opacity = 0.80f,
             blueprintId = blueprint.id,
-            pose = frontFacingNeutralPose(blueprint),
+            pose = frontFacingNeutralPose(blueprint).copy(rootPosition = Vec3(xShift, 0f, 0f)),
             showBaseForms = true,
+            expanded = true,
         )
-        commitTreeChange(LayerTreeOps.addChildToFolderOrRoot(layerTree, parentFolder?.id, newChar))
-        activeItemId = newChar.id
-        toolMode = StudioToolMode.ADJUST
+        commitTreeChange(layerTree + charItem)
+        activeItemId = charItem.id
+        showToast("Added ${blueprint.name}")
+    }
+
+    fun addCustomFormAssetToScene(blueprint: CustomFormBlueprint) {
+        val n = idCounter++
+        val formItem = CustomFormLayerItem(
+            id = "form_$n",
+            name = blueprint.name,
+            visible = true,
+            opacity = 0.88f,
+            blueprint = blueprint,
+            rootPosition = Vec3(2.0f, 2.0f, 0f),
+            expanded = true,
+        )
+        commitTreeChange(layerTree + formItem)
+        activeItemId = formItem.id
+        showToast("Added ${blueprint.name}")
+    }
+
+    fun addStandalone2DSketch() {
+        val n = idCounter++
+        val sk = SketchLayerItem(id = "sketch_$n", name = "2D Sketch $n", visible = true, opacity = 1f)
+        commitTreeChange(layerTree + sk)
+        activeItemId = sk.id
+        sceneTool = SceneToolMode.PEN
+        showToast("Added ${sk.name}")
+    }
+
+    fun openAssetInFullScreenEditor(blueprint: CustomFormBlueprint, targetLayerId: String? = null) {
+        assetUndoStack.clear()
+        editingAssetDraft = blueprint.copy(nodes = blueprint.nodes.map { it.coerced() })
+        editingAssetTargetLayerId = targetLayerId
+        assetSelectedNodeId = editingAssetDraft.nodes.firstOrNull { it.parentId != null }?.id
+            ?: editingAssetDraft.nodes.firstOrNull()?.id
+        assetTool = AssetToolMode.SCULPT
+        screenMode = EditorScreenMode.ASSET_EDITOR
+        rebuildAssetEditorScene()
+        showToast("Asset Editor: ${blueprint.name}")
+    }
+
+    fun createNewCustomAssetInEditor(starter: CustomFormBlueprint = CustomFormPresets.HamptonTorsoArms) {
+        val freshId = "asset_${currentEpochMillis()}"
+        openAssetInFullScreenEditor(
+            blueprint = starter.copy(id = freshId, name = "Custom ${starter.name}", category = "Custom"),
+            targetLayerId = null,
+        )
+    }
+
+    fun exitAssetEditorWithoutSaving() {
+        screenMode = EditorScreenMode.SCENE_STUDIO
+        showToast("Returned to Scene Studio")
+    }
+
+    fun saveAssetEditorAndReturn(addToSceneIfNew: Boolean = true) {
+        val clean = editingAssetDraft.copy(
+            name = editingAssetDraft.name.trim().ifEmpty { "Custom Asset" },
+            category = "Custom",
+            nodes = editingAssetDraft.nodes.map { it.coerced() },
+        )
+        val savedId = if (clean.id.startsWith("form_")) "asset_${currentEpochMillis()}" else clean.id
+        val toSave = clean.copy(id = savedId)
+
+        savedCustomForms = (savedCustomForms.filterNot { it.id == toSave.id } + toSave)
+            .sortedBy { it.name.lowercase() }
+        scope.launch {
+            runCatching { storageRepository.saveCustomForm(toSave) }
+        }
+
+        val targetId = editingAssetTargetLayerId
+        if (targetId != null) {
+            commitTreeChange(
+                LayerTreeOps.updateById(layerTree, targetId) { item ->
+                    if (item is CustomFormLayerItem) item.copy(name = toSave.name, blueprint = toSave) else item
+                },
+            )
+            activeItemId = targetId
+        } else if (addToSceneIfNew) {
+            addCustomFormAssetToScene(toSave)
+        }
+
+        screenMode = EditorScreenMode.SCENE_STUDIO
+        showToast("Saved asset: ${toSave.name}")
+    }
+
+    fun loadAssetEditorStarter(starter: CustomFormBlueprint) {
+        pushAssetUndo()
+        editingAssetDraft = starter.copy(
+            id = editingAssetDraft.id,
+            name = starter.name,
+            nodes = starter.nodes.map { it.coerced() },
+        )
+        assetSelectedNodeId = editingAssetDraft.nodes.firstOrNull { it.parentId != null }?.id
+            ?: editingAssetDraft.nodes.firstOrNull()?.id
+        rebuildAssetEditorScene()
+        showToast("Loaded starter: ${starter.name}")
+    }
+
+    fun setEditingAssetName(name: String) {
+        editingAssetDraft = editingAssetDraft.copy(name = name)
+    }
+
+    fun selectAssetNode(nodeId: String?) {
+        assetSelectedNodeId = nodeId
+    }
+
+    fun selectedAssetNode(): CustomFormNode? =
+        editingAssetDraft.nodes.firstOrNull { it.id == assetSelectedNodeId }
+
+    fun pushAssetUndo() {
+        assetUndoStack.addLast(editingAssetDraft)
+        if (assetUndoStack.size > 40) assetUndoStack.removeFirst()
+    }
+
+    fun pullOutNewAssetChildJoint(parentId: String): String {
+        pushAssetUndo()
+        val idx = editingAssetDraft.nodes.size
+        val newId = "Part_$idx"
+        val child = CustomFormNode(
+            id = newId,
+            name = newId,
+            parentId = parentId,
+            offsetX = 0.45f,
+            offsetY = 0.35f,
+            offsetZ = 0f,
+            shape = HamptonVolumeType.CYLINDER,
+            width = 0.42f,
+            length = 1.05f,
+            depth = 0.42f,
+            topTaper = 0.90f,
+            bottomTaper = 0.72f,
+        )
+        val nextNodes = editingAssetDraft.nodes.toMutableList()
+        nextNodes.add(child)
+        if (assetMirrorLR) {
+            val mirrorParent = nextNodes.firstOrNull { it.mirrorOf == parentId }?.id ?: parentId
+            nextNodes.add(
+                child.copy(
+                    id = "${newId}_M",
+                    name = "${newId}_M",
+                    parentId = mirrorParent,
+                    offsetX = -child.offsetX,
+                    mirrorOf = newId,
+                ),
+            )
+        }
+        editingAssetDraft = editingAssetDraft.copy(nodes = nextNodes)
+        assetSelectedNodeId = newId
+        rebuildAssetEditorScene()
+        return newId
+    }
+
+    fun updateAssetNode(nodeId: String, mutate: (CustomFormNode) -> CustomFormNode) {
+        val target = editingAssetDraft.nodes.firstOrNull { it.id == nodeId } ?: return
+        val updatedTarget = mutate(target).coerced()
+        val mirrorPartnerId = if (assetMirrorLR) {
+            editingAssetDraft.nodes.firstOrNull { it.mirrorOf == nodeId || target.mirrorOf == it.id }?.id
+        } else null
+
+        editingAssetDraft = editingAssetDraft.copy(
+            nodes = editingAssetDraft.nodes.map { nd ->
+                when (nd.id) {
+                    nodeId -> updatedTarget
+                    mirrorPartnerId -> nd.copy(
+                        offsetX = -updatedTarget.offsetX,
+                        offsetY = updatedTarget.offsetY,
+                        offsetZ = updatedTarget.offsetZ,
+                        rotXDeg = updatedTarget.rotXDeg,
+                        rotYDeg = -updatedTarget.rotYDeg,
+                        rotZDeg = -updatedTarget.rotZDeg,
+                        shape = updatedTarget.shape,
+                        width = updatedTarget.width,
+                        length = updatedTarget.length,
+                        depth = updatedTarget.depth,
+                        topTaper = updatedTarget.topTaper,
+                        bottomTaper = updatedTarget.bottomTaper,
+                    ).coerced()
+                    else -> nd
+                }
+            },
+        )
+        rebuildAssetEditorScene()
+    }
+
+    fun sculptSelectedAssetNode(handle: SculptHandleKind, deltaCanvasX: Float, deltaCanvasY: Float) {
+        val id = assetSelectedNodeId ?: return
+        updateAssetNode(id) { nd ->
+            when (handle) {
+                SculptHandleKind.LENGTH -> nd.copy(length = (nd.length - deltaCanvasY * 0.006f).coerceIn(0.2f, 4.5f))
+                SculptHandleKind.WIDTH -> nd.copy(width = (nd.width + deltaCanvasX * 0.006f).coerceIn(0.14f, 3.5f))
+                SculptHandleKind.DEPTH -> nd.copy(depth = (nd.depth + (deltaCanvasX + deltaCanvasY) * 0.005f).coerceIn(0.14f, 3.5f))
+                SculptHandleKind.TOP_TAPER -> nd.copy(topTaper = (nd.topTaper + deltaCanvasX * 0.0045f).coerceIn(0.02f, 2.2f))
+                SculptHandleKind.BOTTOM_TAPER -> nd.copy(bottomTaper = (nd.bottomTaper + deltaCanvasX * 0.0045f).coerceIn(0.02f, 2.2f))
+            }
+        }
+    }
+
+    fun deleteSelectedAssetNode() {
+        val sel = selectedAssetNode() ?: return
+        if (sel.parentId == null) {
+            showToast("Cannot delete Root joint")
+            return
+        }
+        pushAssetUndo()
+        val toRemove = mutableSetOf(sel.id)
+        if (assetMirrorLR) {
+            editingAssetDraft.nodes.firstOrNull { it.mirrorOf == sel.id || sel.mirrorOf == it.id }?.let { toRemove.add(it.id) }
+        }
+        // Cascade delete children
+        var changed = true
+        while (changed) {
+            changed = false
+            for (n in editingAssetDraft.nodes) {
+                if (n.parentId in toRemove && n.id !in toRemove) {
+                    toRemove.add(n.id)
+                    changed = true
+                }
+            }
+        }
+        val remaining = editingAssetDraft.nodes.filterNot { it.id in toRemove }
+        editingAssetDraft = editingAssetDraft.copy(nodes = remaining)
+        assetSelectedNodeId = remaining.firstOrNull()?.id
+        rebuildAssetEditorScene()
+    }
+
+    // ---- Layer Tree Operations ----
+
+    fun selectLayerItem(id: String) {
+        if (LayerTreeOps.findById(layerTree, id) == null) return
+        activeItemId = id
+        pickingJointForSketchId = null
+        if (editingFlatSketchId != null && editingFlatSketchId != id) {
+            exitSketchFlatEdit()
+        }
     }
 
     fun toggleItemVisibility(id: String) {
         commitTreeChange(
             LayerTreeOps.updateById(layerTree, id) { item ->
                 when (item) {
-                    is LayerFolderItem -> item.copy(visible = !item.visible)
-                    is SketchLayerItem -> item.copy(visible = !item.visible)
                     is Character3DLayerItem -> item.copy(visible = !item.visible)
+                    is CustomFormLayerItem -> item.copy(visible = !item.visible)
+                    is ChildSketchPlaneItem -> item.copy(visible = !item.visible)
+                    is SketchLayerItem -> item.copy(visible = !item.visible)
                 }
             },
         )
     }
 
-    fun setItemOpacity(id: String, opacity: Float) {
-        val clamped = opacity.coerceIn(0f, 1f)
+    fun toggleAssetExpanded(id: String) {
         layerTree = LayerTreeOps.updateById(layerTree, id) { item ->
             when (item) {
-                is LayerFolderItem -> item.copy(opacity = clamped)
-                is SketchLayerItem -> item.copy(opacity = clamped)
-                is Character3DLayerItem -> item.copy(opacity = clamped)
+                is Character3DLayerItem -> item.copy(expanded = !item.expanded)
+                is CustomFormLayerItem -> item.copy(expanded = !item.expanded)
+                else -> item
             }
         }
     }
 
-    fun toggleFolderExpanded(folderId: String) {
-        layerTree = LayerTreeOps.updateById(layerTree, folderId) { item ->
-            if (item is LayerFolderItem) item.copy(expanded = !item.expanded) else item
-        }
-    }
-
-    fun toggleCharacterForms(charLayerId: String) {
+    fun toggleCharacterForms(charId: String) {
         commitTreeChange(
-            LayerTreeOps.updateById(layerTree, charLayerId) { item ->
-                if (item is Character3DLayerItem) item.copy(showBaseForms = !item.showBaseForms) else item
+            LayerTreeOps.updateById(layerTree, charId) {
+                if (it is Character3DLayerItem) it.copy(showBaseForms = !it.showBaseForms) else it
             },
         )
     }
 
     fun moveItemUp(id: String) {
-        // Visually up in ibisPaint = higher render order (toward end of list)
         val next = LayerTreeOps.moveItem(layerTree, id, towardTopRenderOrder = true)
         if (next != layerTree) commitTreeChange(next)
     }
 
     fun moveItemDown(id: String) {
-        // Visually down in ibisPaint = lower render order (toward index 0)
         val next = LayerTreeOps.moveItem(layerTree, id, towardTopRenderOrder = false)
         if (next != layerTree) commitTreeChange(next)
     }
@@ -684,7 +1097,7 @@ class StudioController(
         if (next == layerTree) return
         commitTreeChange(next)
         if (LayerTreeOps.findById(layerTree, activeItemId) == null) {
-            activeItemId = LayerTreeOps.allLeaves(layerTree).lastOrNull()?.id ?: layerTree.first().id
+            activeItemId = layerTree.firstOrNull()?.id
         }
     }
 
@@ -693,29 +1106,37 @@ class StudioController(
         commitTreeChange(
             LayerTreeOps.updateById(layerTree, charLayerId) { item ->
                 if (item is Character3DLayerItem) {
-                    item.copy(
-                        name = "3D ${clean.name}",
-                        blueprintId = clean.id,
-                        pose = item.pose.copy(
-                            characterId = clean.id,
-                            camera = item.pose.camera.copy(targetY = clean.dimensions.headHeightUnits * 0.5f),
-                        ),
-                    )
-                } else {
-                    item
-                }
+                    item.copy(blueprintId = clean.id, pose = item.pose.copy(characterId = clean.id))
+                } else item
             },
         )
-        showToast("Character: ${clean.name}")
+        showToast("Proportions: ${clean.name}")
     }
 
-    // ---- Drawing & Erasing on Target Sketch Layer ----
+    fun previewCharacterDimensions(charLayerId: String, blueprint: CharacterBlueprint) {
+        val clean = blueprint.copy(dimensions = blueprint.dimensions.coerced())
+        savedCharacters = (savedCharacters.filterNot { it.id == clean.id } + clean)
+        layerTree = LayerTreeOps.updateById(layerTree, charLayerId) { item ->
+            if (item is Character3DLayerItem) item.copy(blueprintId = clean.id, pose = item.pose.copy(characterId = clean.id)) else item
+        }
+        rebuildAll3DScenes()
+    }
+
+    fun saveCharacter(charLayerId: String, blueprint: CharacterBlueprint) {
+        val clean = blueprint.copy(dimensions = blueprint.dimensions.coerced())
+        savedCharacters = (savedCharacters.filterNot { it.id == clean.id } + clean)
+        setCharacterLayerBlueprint(charLayerId, clean)
+        scope.launch { runCatching { storageRepository.saveCharacter(clean) } }
+        showToast("Saved ${clean.name}")
+    }
+
+    // ---- Standalone 2D Drawing & Erasing ----
 
     fun addCompletedStroke(buffer: MutableStrokeBuffer) {
-        if (buffer.size <= 0 || toolMode != StudioToolMode.PEN) return
+        if (buffer.size <= 0 || sceneTool != SceneToolMode.PEN) return
         val target = targetSketchLayer() ?: return
-        val strokeId = "s_${currentEpochMs()}_${strokeCounter++}"
-        val rawStroke = buffer.toVectorStroke(
+        val strokeId = "s_${currentEpochMillis()}_${strokeCounter++}"
+        val raw = buffer.toVectorStroke(
             id = strokeId,
             layerId = target.id,
             brush = BrushPreset.COL_ERASE_BLUE,
@@ -725,22 +1146,20 @@ class StudioController(
         )
         val pivotX = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH * 0.5f
         val pivotY = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT * 0.5f
-        val stroke = if (target.transform.isIdentity) {
-            rawStroke
-        } else {
-            val n = rawStroke.pointCount
-            val localXs = FloatArray(n)
-            val localYs = FloatArray(n)
+        val stroke = if (target.transform.isIdentity) raw else {
+            val n = raw.pointCount
+            val lx = FloatArray(n)
+            val ly = FloatArray(n)
             for (i in 0 until n) {
-                val (lx, ly) = target.transform.canvasToLocal(rawStroke.xs[i], rawStroke.ys[i], pivotX, pivotY)
-                localXs[i] = lx
-                localYs[i] = ly
+                val (px, py) = target.transform.canvasToLocal(raw.xs[i], raw.ys[i], pivotX, pivotY)
+                lx[i] = px
+                ly[i] = py
             }
-            rawStroke.copy(xs = localXs, ys = localYs)
+            raw.copy(xs = lx, ys = ly)
         }
         commitTreeChange(
-            LayerTreeOps.updateById(layerTree, target.id) { item ->
-                if (item is SketchLayerItem) item.copy(strokes = item.strokes + stroke, visible = true) else item
+            LayerTreeOps.updateById(layerTree, target.id) {
+                if (it is SketchLayerItem) it.copy(strokes = it.strokes + stroke, visible = true) else it
             },
         )
     }
@@ -751,43 +1170,31 @@ class StudioController(
         val pivotX = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH * 0.5f
         val pivotY = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT * 0.5f
         val (lx, ly) = target.transform.canvasToLocal(x, y, pivotX, pivotY)
-        val localRadius = radiusPx / target.transform.scale.coerceAtLeast(0.2f)
-        val rSq = localRadius * localRadius
+        val localR = radiusPx / target.transform.scale.coerceAtLeast(0.2f)
+        val rSq = localR * localR
         val remaining = target.strokes.filterNot { it.minDistanceSqToPoint(lx, ly) <= rSq }
         if (remaining.size != target.strokes.size) {
             commitTreeChange(
-                LayerTreeOps.updateById(layerTree, target.id) { item ->
-                    if (item is SketchLayerItem) item.copy(strokes = remaining) else item
+                LayerTreeOps.updateById(layerTree, target.id) {
+                    if (it is SketchLayerItem) it.copy(strokes = remaining) else it
                 },
             )
         }
     }
 
-    fun clearActiveSketch() {
-        val target = targetSketchLayer() ?: return
-        if (target.strokes.isEmpty()) return
-        commitTreeChange(
-            LayerTreeOps.updateById(layerTree, target.id) { item ->
-                if (item is SketchLayerItem) item.copy(strokes = emptyList()) else item
-            },
-        )
-        showToast("Cleared ${target.name}")
-    }
-
-    // ---- Manual 3D Character Adjustment (IK Drag, Joint Depth Ring, Orbit) ----
-
-    fun selectJoint(jointId: JointId?) {
-        selectedJoint = jointId
-    }
+    // ---- IK Joint Dragging ----
 
     fun dragSelectedJoint(normalized2D: Vec2, viewportAspect: Float) {
         val joint = selectedJoint ?: return
         val charLayer = targetCharacterLayer() ?: return
         this.viewportAspect = viewportAspect
         val bp = blueprintForId(charLayer.blueprintId)
-        val viewPose = charLayer.pose.copy(camera = effectiveViewportCamera(), lockedDrawingCamera = null)
-        val updatedPose = IkSolver3D.dragJointScreen(bp, viewPose, joint, normalized2D, viewportAspect)
-        updateCharPoseLive(charLayer.id, updatedPose)
+        val viewPose = charLayer.pose.copy(camera = viewCamera, lockedDrawingCamera = null)
+        val updated = IkSolver3D.dragJointScreen(bp, viewPose, joint, normalized2D, viewportAspect)
+        layerTree = LayerTreeOps.updateById(layerTree, charLayer.id) {
+            if (it is Character3DLayerItem) it.copy(pose = updated) else it
+        }
+        rebuildAll3DScenes()
     }
 
     fun adjustSelectedJointDepth(deltaDepth: Float, viewportAspect: Float) {
@@ -795,207 +1202,115 @@ class StudioController(
         val charLayer = targetCharacterLayer() ?: return
         this.viewportAspect = viewportAspect
         val bp = blueprintForId(charLayer.blueprintId)
-        val viewPose = charLayer.pose.copy(camera = effectiveViewportCamera(), lockedDrawingCamera = null)
-        val updatedPose = IkSolver3D.adjustJointDepth(bp, viewPose, joint, deltaDepth, viewportAspect)
-        updateCharPoseLive(charLayer.id, updatedPose)
-    }
-
-    fun setActiveCharacterViewYaw(yawDeg: Float, label: String) {
-        previewSceneViewYaw(yawDeg, label)
-    }
-
-    fun orbitActiveCharacterCamera(deltaYawDeg: Float, deltaPitchDeg: Float) {
-        orbitWholeScene(deltaYawDeg, deltaPitchDeg)
-    }
-
-    fun pushUndoCheckpointForRigDrag() {
-        pushUndoSnapshot(layerTree)
-    }
-
-    private fun updateCharPoseLive(charLayerId: String, newPose: PoseRig3D) {
-        layerTree = LayerTreeOps.updateById(layerTree, charLayerId) { item ->
-            if (item is Character3DLayerItem) item.copy(pose = newPose) else item
+        val viewPose = charLayer.pose.copy(camera = viewCamera, lockedDrawingCamera = null)
+        val updated = IkSolver3D.adjustJointDepth(bp, viewPose, joint, deltaDepth, viewportAspect)
+        layerTree = LayerTreeOps.updateById(layerTree, charLayer.id) {
+            if (it is Character3DLayerItem) it.copy(pose = updated) else it
         }
-        rebuildSingleCharacterScene(charLayerId)
+        rebuildAll3DScenes()
     }
 
-    // ---- Pose to Sketch (Pairs 3D Character + Sketch inside the same Folder!) ----
+    // ---- S-Pen Side Button ----
 
-    fun poseActiveCharacterToSketch() {
-        if (isAiBusy) return
-        scope.launch {
-            isAiBusy = true
-            try {
-                val activeFolder = LayerTreeOps.findParentFolder(layerTree, activeItemId)
-                val charLayer = activeFolder?.children?.filterIsInstance<Character3DLayerItem>()?.lastOrNull()
-                    ?: targetCharacterLayer()
-                if (charLayer == null) {
-                    showToast("Add a 3D Character layer first", 1800L)
-                    return@launch
+    fun handleSPenAction(action: SPenButtonAction) {
+        if (screenMode == EditorScreenMode.ASSET_EDITOR) {
+            if (action == SPenButtonAction.UNDO) undo()
+            return
+        }
+        when (action) {
+            SPenButtonAction.TOGGLE_ERASER -> {
+                if (sceneTool == SceneToolMode.ERASER) {
+                    sceneTool = previousNonEraserTool
+                    showToast(sceneTool.name)
+                } else {
+                    previousNonEraserTool = sceneTool
+                    sceneTool = SceneToolMode.ERASER
+                    showToast("Eraser ON")
                 }
-
-                // Prefer visible sketch layers inside the same folder; fallback to any sketch with strokes
-                val folderSketches = activeFolder?.children
-                    ?.filterIsInstance<SketchLayerItem>()
-                    ?.filter { it.strokes.isNotEmpty() }
-                    .orEmpty()
-                val sourceSketches = folderSketches.ifEmpty {
-                    listOfNotNull(targetSketchLayer()?.takeIf { it.strokes.isNotEmpty() })
+            }
+            SPenButtonAction.UNDO -> {
+                val ok = undo()
+                showToast(if (ok) "Undo" else "Nothing to undo")
+            }
+            SPenButtonAction.TOGGLE_AI_OVERLAY -> {
+                val target = activeParentAsset() ?: targetCharacterLayer()
+                if (target != null) {
+                    toggleItemVisibility(target.id)
+                    val next = LayerTreeOps.findById(layerTree, target.id)
+                    showToast(if (next?.visible == true) "${target.name} ON" else "${target.name} OFF")
                 }
-                val pivotX = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH * 0.5f
-                val pivotY = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT * 0.5f
-                val combinedStrokes = sourceSketches.flatMap { sketch ->
-                    sketch.strokes.map { it.transformedBy(sketch.transform, pivotX, pivotY) }
-                }
-                if (combinedStrokes.isEmpty()) {
-                    showToast("Draw a sketch first", 1800L)
-                    return@launch
-                }
-
-                val blueprint = blueprintForId(charLayer.blueprintId)
-                val w = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH.toFloat()
-                val h = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT.toFloat()
-                val currentCam = effectiveViewportCamera()
-
-                if (isUsingOfflineMock()) {
-                    val fittedPose = SketchPoseFitter.fitPoseToStrokes(
-                        blueprint = blueprint,
-                        currentPose = charLayer.pose.copy(camera = currentCam, lockedDrawingCamera = null),
-                        strokes = combinedStrokes,
-                        canvasWidth = w,
-                        canvasHeight = h,
-                        viewportAspect = viewportAspect,
-                    )
-                    applyFittedPoseRespectingFolderCamera(activeFolder, charLayer, fittedPose, "Matched sketch locally!")
-                    return@launch
-                }
-
-                val exportLayer = DrawingLayer(
-                    id = "fit_export",
-                    name = sourceSketches.first().name,
-                    kind = LayerKind.HAND_DRAWN,
-                    role = HamptonRole.GESTURE,
-                    strokes = combinedStrokes,
-                )
-                val pngBase64 = rasterizer.rasterizeLayersToPngBase64(
-                    layers = listOf(exportLayer),
-                    canvasWidth = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH,
-                    canvasHeight = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT,
-                    maxLongEdge = 1024,
-                )
-                val payload = LayerExportPayload(
-                    targetLayerPngBase64 = pngBase64,
-                    contextLayersPngBase64 = null,
-                    targetRole = HamptonRole.GESTURE,
-                    includedLayerNames = sourceSketches.map { it.name },
-                    projectedRigJson = null,
-                    gestureTelemetryJson = null,
-                )
-
-                // 2-Stage Hybrid Pipeline:
-                // 1) Gemini Vision detects 2D sketch keypoints + depth cues + facing orientation
-                // 2) Exact 3D IK translates those landmarks onto the CharacterBlueprint's REAL proportions!
-                val result = activeMentorRepository().detectSketchKeypoints(blueprint, payload)
-                result.onSuccess { detected ->
-                    val retargetedPose = SketchPoseFitter.solvePoseFromKeypoints(
-                        blueprint = blueprint,
-                        detected = detected,
-                        strokes = combinedStrokes,
-                        canvasWidth = w,
-                        canvasHeight = h,
-                        viewportAspect = viewportAspect,
-                    )
-                    val note = detected.proportionNotes.takeIf { it.isNotBlank() }?.take(48)
-                    val msg = if (note != null) "Retargeted: $note" else "Posed to ${blueprint.name}!"
-                    applyFittedPoseRespectingFolderCamera(activeFolder, charLayer, retargetedPose, msg)
-                }.onFailure { err ->
-                    val fallbackPose = SketchPoseFitter.fitPoseToStrokes(
-                        blueprint = blueprint,
-                        currentPose = charLayer.pose.copy(camera = currentCam, lockedDrawingCamera = null),
-                        strokes = combinedStrokes,
-                        canvasWidth = w,
-                        canvasHeight = h,
-                        viewportAspect = viewportAspect,
-                    )
-                    applyFittedPoseRespectingFolderCamera(
-                        activeFolder,
-                        charLayer,
-                        fallbackPose,
-                        "Posed locally (${err.message?.take(26) ?: "offline"})",
-                    )
-                }
-            } finally {
-                isAiBusy = false
             }
         }
     }
 
-    // ---- Character Library & Settings ----
+    // ---- Undo / Redo ----
 
-    fun previewCharacterDimensions(charLayerId: String, blueprint: CharacterBlueprint) {
-        val clean = blueprint.copy(dimensions = blueprint.dimensions.coerced())
-        savedCharacters = (savedCharacters.filterNot { it.id == clean.id } + clean)
-        layerTree = LayerTreeOps.updateById(layerTree, charLayerId) { item ->
-            if (item is Character3DLayerItem) {
-                item.copy(
-                    name = "3D ${clean.name}",
-                    blueprintId = clean.id,
-                    pose = item.pose.copy(
-                        characterId = clean.id,
-                        camera = item.pose.camera.copy(targetY = clean.dimensions.headHeightUnits * 0.5f),
-                    ),
-                )
-            } else {
-                item
-            }
+    fun pushUndoCheckpoint() {
+        if (screenMode == EditorScreenMode.ASSET_EDITOR) {
+            pushAssetUndo()
+            return
         }
-        rebuildSingleCharacterScene(charLayerId)
+        undoStack.addLast(layerTree)
+        if (undoStack.size > 40) undoStack.removeFirst()
+        redoStack.clear()
+        updateUndoFlags()
     }
 
-    fun saveCharacter(charLayerId: String, blueprint: CharacterBlueprint) {
-        val clean = blueprint.copy(dimensions = blueprint.dimensions.coerced())
-        savedCharacters = (savedCharacters.filterNot { it.id == clean.id } + clean)
-        setCharacterLayerBlueprint(charLayerId, clean)
-        scope.launch {
-            storageRepository.saveCharacter(clean)
-            refreshCharacters()
+    fun undo(): Boolean {
+        if (screenMode == EditorScreenMode.ASSET_EDITOR) {
+            val prev = assetUndoStack.removeLastOrNull() ?: return false
+            editingAssetDraft = prev
+            rebuildAssetEditorScene()
+            showToast("Undo")
+            return true
         }
+        val prev = undoStack.removeLastOrNull() ?: return false
+        redoStack.addLast(layerTree)
+        layerTree = prev
+        rebuildAll3DScenes()
+        updateUndoFlags()
+        return true
     }
 
-    fun saveApiKey(key: String) {
-        apiKeyProvider.setApiKey(key)
-        apiKeyConfigured = !apiKeyProvider.getApiKey().isNullOrBlank()
-        if (apiKeyConfigured) {
-            apiTestStatus = "Key saved — fetching available models..."
-            fetchAvailableModels()
-        } else {
-            availableModels = emptyList()
-            apiTestStatus = "Key cleared (On-device fitter active)"
-        }
+    private fun commitTreeChange(nextTree: List<StudioLayerItem>) {
+        undoStack.addLast(layerTree)
+        if (undoStack.size > 40) undoStack.removeFirst()
+        redoStack.clear()
+        layerTree = nextTree
+        rebuildAll3DScenes()
+        updateUndoFlags()
     }
 
-    fun selectModel(modelId: String) {
-        val clean = modelId.trim()
-        if (clean.isEmpty()) return
-        selectedModelId = clean
-        apiKeyProvider.setSelectedModelId(clean)
-        apiTestStatus = "Selected model: $clean"
+    private fun updateUndoFlags() {
+        canUndo = undoStack.isNotEmpty()
+        canRedo = redoStack.isNotEmpty()
+    }
+
+    // ---- Preserved Gemini API Key & Model Picker (for future Turnaround feature!) ----
+
+    fun getCurrentApiKey(): String = apiKeyProvider.getApiKey().orEmpty()
+
+    fun saveApiKey(rawKey: String) {
+        val trimmed = rawKey.trim()
+        apiKeyProvider.setApiKey(trimmed)
+        apiKeyConfigured = trimmed.isNotBlank()
+        apiTestStatus = if (apiKeyConfigured) "Key saved for future AI / Turnaround features." else "API key cleared."
+        if (apiKeyConfigured) fetchAvailableModels() else availableModels = emptyList()
     }
 
     fun fetchAvailableModels() {
-        if (isLoadingModels || isUsingOfflineMock()) return
+        if (isLoadingModels || !apiKeyConfigured) return
+        isLoadingModels = true
         scope.launch {
-            isLoadingModels = true
             try {
                 val res = onlineRepository.listAvailableModels()
-                res.onSuccess { list ->
-                    availableModels = list
-                    if (list.isNotEmpty() && list.none { it.id == selectedModelId }) {
-                        selectModel(list.first().id)
+                res.onSuccess { models ->
+                    availableModels = models
+                    if (models.isNotEmpty() && models.none { it.id == selectedModelId }) {
+                        selectModel(models.first().id)
                     }
-                    apiTestStatus = "Found ${list.size} available models for your key"
                 }.onFailure { err ->
-                    apiTestStatus = "Error: ${err.message ?: "Failed to load models"}"
+                    apiTestStatus = "Could not fetch models: ${err.message ?: "unknown error"}"
                 }
             } finally {
                 isLoadingModels = false
@@ -1003,17 +1318,25 @@ class StudioController(
         }
     }
 
+    fun selectModel(modelId: String) {
+        val clean = modelId.removePrefix("models/").trim()
+        if (clean.isBlank()) return
+        apiKeyProvider.setSelectedModelId(clean)
+        selectedModelId = clean
+        apiTestStatus = "Selected model: $clean"
+        showToast("Model: $clean")
+    }
+
     fun testApiKey() {
         if (isTestingApi) return
+        isTestingApi = true
+        apiTestStatus = "Testing connection..."
         scope.launch {
-            isTestingApi = true
-            apiTestStatus = "Testing connection ($selectedModelId)..."
             try {
-                val res = activeMentorRepository().testConnection()
-                selectedModelId = apiKeyProvider.getSelectedModelId() ?: selectedModelId
+                val res = onlineRepository.testConnection()
                 apiTestStatus = res.fold(
-                    onSuccess = { it },
-                    onFailure = { "Error: ${it.message ?: "Connection failed"}" },
+                    onSuccess = { msg -> "Connected: $msg" },
+                    onFailure = { err -> "Error: ${err.message ?: "Connection failed"}" },
                 )
             } finally {
                 isTestingApi = false
@@ -1021,109 +1344,56 @@ class StudioController(
         }
     }
 
-    fun undo(): Boolean {
-        val prev = undoStack.removeLastOrNull() ?: return false
-        redoStack.addLast(layerTree)
-        layerTree = prev
-        syncUndoFlags()
-        rebuildAllCharacterScenes()
-        return true
-    }
-
-    fun redo(): Boolean {
-        val next = redoStack.removeLastOrNull() ?: return false
-        undoStack.addLast(layerTree)
-        layerTree = next
-        syncUndoFlags()
-        rebuildAllCharacterScenes()
-        return true
-    }
-
-    fun updateViewportAspect(aspect: Float) {
-        if (!aspect.isFinite() || aspect <= 0.1f) return
-        if (kotlin.math.abs(aspect - viewportAspect) > 0.01f) {
-            viewportAspect = aspect
-            rebuildAllCharacterScenes()
-        }
-    }
-
     private suspend fun refreshCharacters() {
-        savedCharacters = storageRepository.listCharacters().ifEmpty { CharacterPresets.all }
-        rebuildAllCharacterScenes()
-    }
-
-    private fun commitTreeChange(newTree: List<StudioLayerItem>) {
-        pushUndoSnapshot(layerTree)
-        layerTree = newTree
-        rebuildAllCharacterScenes()
-    }
-
-    private fun pushUndoSnapshot(snapshot: List<StudioLayerItem>) {
-        undoStack.addLast(snapshot)
-        while (undoStack.size > 60) {
-            undoStack.removeFirst()
+        runCatching { storageRepository.listCharacters() }.onSuccess { list ->
+            if (list.isNotEmpty()) {
+                savedCharacters = list
+                rebuildAll3DScenes()
+            }
         }
-        redoStack.clear()
-        syncUndoFlags()
     }
 
-    private fun syncUndoFlags() {
-        canUndo = undoStack.isNotEmpty()
-        canRedo = redoStack.isNotEmpty()
-    }
-
-    private fun applyFittedPoseRespectingFolderCamera(
-        folder: LayerFolderItem?,
-        charLayer: Character3DLayerItem,
-        fittedPose: PoseRig3D,
-        toast: String,
-    ) {
-        commitTreeChange(
-            LayerTreeOps.updateById(layerTree, charLayer.id) { item ->
-                if (item is Character3DLayerItem) item.copy(pose = fittedPose, visible = true) else item
-            },
-        )
-        selectedJoint = null
-        // Never overwrite the folder's savedCamera silently! Put the fitted angle into
-        // sceneInspectCamera if it differs so the user sees exact alignment and can confirm saving it.
-        val savedCam = folder?.savedCamera ?: activeFolderCamera()
-        val angleChanged = kotlin.math.abs(fittedPose.camera.yawDeg - savedCam.yawDeg) > 3f ||
-            kotlin.math.abs(fittedPose.camera.pitchDeg - savedCam.pitchDeg) > 3f ||
-            kotlin.math.abs(fittedPose.camera.distance - savedCam.distance) > 0.6f
-        if (angleChanged) {
-            sceneInspectCamera = fittedPose.camera
-            rebuildAllCharacterScenes()
+    private suspend fun refreshCustomForms() {
+        runCatching { storageRepository.listCustomForms() }.onSuccess { list ->
+            savedCustomForms = list
         }
-        showToast(toast, 2200L)
     }
 
-    private fun rebuildAllCharacterScenes() {
-        val viewCam = effectiveViewportCamera()
-        val chars = LayerTreeOps.allLeaves(layerTree).filterIsInstance<Character3DLayerItem>()
-        val nextSolved = LinkedHashMap<String, SolvedRig3D>(chars.size)
-        val nextScenes = LinkedHashMap<String, ProjectedRigScene>(chars.size)
-        for (ch in chars) {
-            val bp = blueprintForId(ch.blueprintId)
-            val renderPose = ch.pose.copy(camera = viewCam, lockedDrawingCamera = null)
-            val solved = RigKinematics.solveWorldPositions(bp, renderPose)
-            val scene = HamptonFormsBuilder.buildScene(bp, renderPose, solved, viewportAspect)
-            nextSolved[ch.id] = solved
-            nextScenes[ch.id] = scene
+    fun rebuildAll3DScenes() {
+        val newSolvedChars = HashMap<String, SolvedRig3D>()
+        val newScenesChars = HashMap<String, ProjectedRigScene>()
+        val newSolvedForms = HashMap<String, SolvedCustomForm3D>()
+
+        for (item in layerTree) {
+            when (item) {
+                is Character3DLayerItem -> {
+                    val bp = blueprintForId(item.blueprintId)
+                    val solved = RigKinematics.solveWorldPositions(bp, item.pose)
+                    val renderPose = item.pose.copy(camera = viewCamera, lockedDrawingCamera = null)
+                    val scene = HamptonFormsBuilder.buildScene(bp, renderPose, solved, viewportAspect)
+                    newSolvedChars[item.id] = solved
+                    newScenesChars[item.id] = scene
+                }
+                is CustomFormLayerItem -> {
+                    newSolvedForms[item.id] = CustomFormKinematics.solve(
+                        blueprint = item.blueprint,
+                        rootPosition = item.rootPosition,
+                        rootRotation = item.rootRotation,
+                        scale = item.scale,
+                        jointRotOverrides = item.jointRotOverrides,
+                    )
+                }
+                else -> Unit
+            }
         }
-        solvedByCharId = nextSolved
-        scenesByCharId = nextScenes
+        solvedByCharId = newSolvedChars
+        scenesByCharId = newScenesChars
+        solvedByFormId = newSolvedForms
     }
 
-    private fun rebuildSingleCharacterScene(charLayerId: String) {
-        val viewCam = effectiveViewportCamera()
-        val ch = LayerTreeOps.findById(layerTree, charLayerId) as? Character3DLayerItem ?: return
-        val bp = blueprintForId(ch.blueprintId)
-        val renderPose = ch.pose.copy(camera = viewCam, lockedDrawingCamera = null)
-        val solved = RigKinematics.solveWorldPositions(bp, renderPose)
-        val scene = HamptonFormsBuilder.buildScene(bp, renderPose, solved, viewportAspect)
-        solvedByCharId = solvedByCharId + (charLayerId to solved)
-        scenesByCharId = scenesByCharId + (charLayerId to scene)
+    private fun rebuildAssetEditorScene() {
+        solvedEditingAsset = CustomFormKinematics.solve(editingAssetDraft)
     }
 
-    private fun currentEpochMs(): Long = currentEpochMillis()
+    private fun normalizeDeg(deg: Float): Float = ((deg + 540f) % 360f) - 180f
 }

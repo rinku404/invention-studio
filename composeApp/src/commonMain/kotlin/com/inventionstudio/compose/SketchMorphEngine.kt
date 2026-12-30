@@ -55,7 +55,7 @@ object SketchPoseFitter {
             return fitPoseToStrokes(
                 blueprint = blueprint,
                 currentPose = frontFacingNeutralPose(blueprint).copy(
-                    camera = defaultFolderCamera(blueprint).copy(
+                    camera = defaultSceneCamera(blueprint.dimensions.headHeightUnits * 0.5f).copy(
                         yawDeg = detected.cameraYawDeg,
                         pitchDeg = detected.cameraPitchDeg,
                         horizonNormalizedY = detected.horizonNormalizedY,

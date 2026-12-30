@@ -50,6 +50,7 @@ fun InventionStudioApp(
         )
     }
 
+    var showAssetsDialog by remember { mutableStateOf(false) }
     var editingCharLayerId by remember { mutableStateOf<String?>(null) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
@@ -78,11 +79,19 @@ fun InventionStudioApp(
                 StudioHudOverlay(
                     controller = controller,
                     appUpdater = appUpdater,
+                    onOpenAssets = { showAssetsDialog = true },
                     onOpenCharacterEditor = { charLayerId -> editingCharLayerId = charLayerId },
                     onOpenSettings = { showSettingsDialog = true },
                     onOpenUpdates = { showUpdateDialog = true },
                     modifier = Modifier.fillMaxSize(),
                 )
+
+                if (showAssetsDialog) {
+                    AssetsBrowserDialog(
+                        controller = controller,
+                        onDismiss = { showAssetsDialog = false },
+                    )
+                }
 
                 editingCharLayerId?.let { targetCharId ->
                     CharacterEditorDialog(
@@ -103,14 +112,6 @@ fun InventionStudioApp(
                     AppUpdateDialog(
                         appUpdater = appUpdater,
                         onDismiss = { showUpdateDialog = false },
-                    )
-                }
-
-                controller.pendingFolderCameraChange?.let { pending ->
-                    ConfirmFolderCameraDialog(
-                        pending = pending,
-                        onConfirm = { controller.confirmFolderCameraChange() },
-                        onDismiss = { controller.cancelFolderCameraChange() },
                     )
                 }
             }
