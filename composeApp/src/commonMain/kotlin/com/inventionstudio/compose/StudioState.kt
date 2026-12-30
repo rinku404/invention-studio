@@ -21,6 +21,7 @@ import com.inventionstudio.canvas.SPenButtonAction
 import com.inventionstudio.canvas.ThreeSurfacePoolPlan
 import com.inventionstudio.canvas.VectorStroke
 import com.inventionstudio.geometry.HamptonRole
+import com.inventionstudio.rig3d.CameraSpec
 import com.inventionstudio.rig3d.CharacterBlueprint
 import com.inventionstudio.rig3d.CharacterPresets
 import com.inventionstudio.rig3d.HamptonFormsBuilder
@@ -60,7 +61,16 @@ enum class StudioToolMode {
     PEN,
     ERASER,
     ADJUST,
+    ORBIT,
 }
+
+data class PendingFolderCameraChange(
+    val folderId: String,
+    val folderName: String,
+    val currentCamera: CameraSpec,
+    val proposedCamera: CameraSpec,
+    val reason: String,
+)
 
 class StudioController(
     storageRootPath: String,
@@ -80,6 +90,20 @@ class StudioController(
         private set
 
     var activeItemId by mutableStateOf("sketch_1")
+        private set
+
+    var activeViewFolderId by mutableStateOf<String?>("folder_1")
+        private set
+
+    /**
+     * Non-null ONLY while inspecting the whole 3D scene from a temporary free-orbit angle.
+     * Rotating or previewing angles here NEVER mutates any folder's savedCamera until the user
+     * explicitly confirms via [pendingFolderCameraChange].
+     */
+    var sceneInspectCamera by mutableStateOf<CameraSpec?>(null)
+        private set
+
+    var pendingFolderCameraChange by mutableStateOf<PendingFolderCameraChange?>(null)
         private set
 
     var toolMode by mutableStateOf(StudioToolMode.PEN)
@@ -209,6 +233,118 @@ class StudioController(
         targetSketchLayer()?.let { activeItemId = it.id }
     }
 
+    fun activeViewFolder(): LayerFolderItem? {
+        val id = activeViewFolderId
+        if (id != null) {
+            (LayerTreeOps.findById(layerTree, id) as? LayerFolderItem)?.let { return it }
+        }
+        return layerTree.filterIsInstance<LayerFolderItem>().firstOrNull()
+    }
+
+    fun activeFolderCamera(): CameraSpec =
+        activeViewFolder()?.savedCamera ?: defaultFolderCamera(CharacterPresets.Natural75)
+
+    fun effectiveViewportCamera(): CameraSpec =
+        sceneInspectCamera ?: activeFolderCamera()
+
+    fun isInspectingScene(): Boolean = sceneInspectCamera != null
+
+    fun jumpToFolderView(folderId: String) {
+        val folder = LayerTreeOps.findById(layerTree, folderId) as? LayerFolderItem ?: return
+        activeViewFolderId = folder.id
+        sceneInspectCamera = null
+        if (toolMode == StudioToolMode.ORBIT) {
+            toolMode = StudioToolMode.PEN
+        }
+        rebuildAllCharacterScenes()
+        showToast("Camera: ${folder.name} (${folder.savedCamera.yawDeg.toInt()}°)")
+    }
+
+    fun returnToActiveFolderView() {
+        sceneInspectCamera = null
+        if (toolMode == StudioToolMode.ORBIT) {
+            toolMode = StudioToolMode.PEN
+        }
+        rebuildAllCharacterScenes()
+        val folderName = activeViewFolder()?.name ?: "Folder"
+        showToast("Returned to $folderName camera")
+    }
+
+    fun selectOrbitMode() {
+        if (toolMode == StudioToolMode.ORBIT) {
+            toolMode = StudioToolMode.PEN
+            return
+        }
+        toolMode = StudioToolMode.ORBIT
+        selectedJoint = null
+        if (sceneInspectCamera == null) {
+            sceneInspectCamera = activeFolderCamera()
+        }
+        rebuildAllCharacterScenes()
+    }
+
+    fun orbitWholeScene(deltaYawDeg: Float, deltaPitchDeg: Float) {
+        val base = effectiveViewportCamera()
+        sceneInspectCamera = base.copy(
+            yawDeg = ((base.yawDeg + deltaYawDeg + 540f) % 360f) - 180f,
+            pitchDeg = (base.pitchDeg + deltaPitchDeg).coerceIn(-80f, 80f),
+        )
+        rebuildAllCharacterScenes()
+    }
+
+    fun previewSceneViewYaw(yawDeg: Float, label: String) {
+        val base = effectiveViewportCamera()
+        sceneInspectCamera = base.copy(yawDeg = yawDeg, pitchDeg = 0f)
+        rebuildAllCharacterScenes()
+        showToast("Preview: $label (unsaved)")
+    }
+
+    fun requestSaveInspectCameraToFolder(reason: String = "Update folder camera") {
+        val folder = activeViewFolder() ?: return
+        val proposed = sceneInspectCamera ?: return
+        pendingFolderCameraChange = PendingFolderCameraChange(
+            folderId = folder.id,
+            folderName = folder.name,
+            currentCamera = folder.savedCamera,
+            proposedCamera = proposed,
+            reason = reason,
+        )
+    }
+
+    fun confirmFolderCameraChange() {
+        val pending = pendingFolderCameraChange ?: return
+        pendingFolderCameraChange = null
+        commitTreeChange(
+            LayerTreeOps.updateById(layerTree, pending.folderId) { item ->
+                if (item is LayerFolderItem) {
+                    item.copy(
+                        savedCamera = pending.proposedCamera,
+                        children = item.children.map { child ->
+                            if (child is Character3DLayerItem) {
+                                child.copy(pose = child.pose.copy(camera = pending.proposedCamera, lockedDrawingCamera = null))
+                            } else {
+                                child
+                            }
+                        },
+                    )
+                } else {
+                    item
+                }
+            },
+        )
+        activeViewFolderId = pending.folderId
+        sceneInspectCamera = null
+        if (toolMode == StudioToolMode.ORBIT) {
+            toolMode = StudioToolMode.ADJUST
+        }
+        rebuildAllCharacterScenes()
+        showToast("Saved camera for ${pending.folderName}")
+    }
+
+    fun cancelFolderCameraChange() {
+        pendingFolderCameraChange = null
+    }
+
     fun selectAdjustMode() {
         toolMode = StudioToolMode.ADJUST
         previousNonEraserMode = StudioToolMode.ADJUST
@@ -223,6 +359,14 @@ class StudioController(
     fun selectLayerItem(id: String) {
         val item = LayerTreeOps.findById(layerTree, id) ?: return
         activeItemId = item.id
+        LayerTreeOps.findParentFolder(layerTree, item.id)?.let { parent ->
+            if (activeViewFolderId != parent.id) {
+                activeViewFolderId = parent.id
+                if (sceneInspectCamera == null) {
+                    rebuildAllCharacterScenes()
+                }
+            }
+        }
         when (item) {
             is SketchLayerItem -> {
                 selectedJoint = null
@@ -308,6 +452,8 @@ class StudioController(
             ),
         )
         commitTreeChange(layerTree + folder)
+        activeViewFolderId = folder.id
+        sceneInspectCamera = null
         activeItemId = sketchId
         toolMode = StudioToolMode.PEN
         showToast("Added ${folder.name}")
@@ -480,7 +626,8 @@ class StudioController(
         val charLayer = targetCharacterLayer() ?: return
         this.viewportAspect = viewportAspect
         val bp = blueprintForId(charLayer.blueprintId)
-        val updatedPose = IkSolver3D.dragJointScreen(bp, charLayer.pose, joint, normalized2D, viewportAspect)
+        val viewPose = charLayer.pose.copy(camera = effectiveViewportCamera(), lockedDrawingCamera = null)
+        val updatedPose = IkSolver3D.dragJointScreen(bp, viewPose, joint, normalized2D, viewportAspect)
         updateCharPoseLive(charLayer.id, updatedPose)
     }
 
@@ -489,26 +636,17 @@ class StudioController(
         val charLayer = targetCharacterLayer() ?: return
         this.viewportAspect = viewportAspect
         val bp = blueprintForId(charLayer.blueprintId)
-        val updatedPose = IkSolver3D.adjustJointDepth(bp, charLayer.pose, joint, deltaDepth, viewportAspect)
+        val viewPose = charLayer.pose.copy(camera = effectiveViewportCamera(), lockedDrawingCamera = null)
+        val updatedPose = IkSolver3D.adjustJointDepth(bp, viewPose, joint, deltaDepth, viewportAspect)
         updateCharPoseLive(charLayer.id, updatedPose)
     }
 
     fun setActiveCharacterViewYaw(yawDeg: Float, label: String) {
-        val charLayer = targetCharacterLayer() ?: return
-        pushUndoCheckpointForRigDrag()
-        val nextCam = charLayer.pose.camera.copy(yawDeg = yawDeg, pitchDeg = 0f)
-        updateCharPoseLive(charLayer.id, charLayer.pose.copy(camera = nextCam, lockedDrawingCamera = null))
-        showToast("View: $label")
+        previewSceneViewYaw(yawDeg, label)
     }
 
     fun orbitActiveCharacterCamera(deltaYawDeg: Float, deltaPitchDeg: Float) {
-        val charLayer = targetCharacterLayer() ?: return
-        val cam = charLayer.pose.camera
-        val nextCam = cam.copy(
-            yawDeg = ((cam.yawDeg + deltaYawDeg + 540f) % 360f) - 180f,
-            pitchDeg = (cam.pitchDeg + deltaPitchDeg).coerceIn(-80f, 80f),
-        )
-        updateCharPoseLive(charLayer.id, charLayer.pose.copy(camera = nextCam, lockedDrawingCamera = null))
+        orbitWholeScene(deltaYawDeg, deltaPitchDeg)
     }
 
     fun pushUndoCheckpointForRigDrag() {
@@ -554,23 +692,18 @@ class StudioController(
                 val blueprint = blueprintForId(charLayer.blueprintId)
                 val w = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH.toFloat()
                 val h = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT.toFloat()
+                val currentCam = effectiveViewportCamera()
 
                 if (isUsingOfflineMock()) {
                     val fittedPose = SketchPoseFitter.fitPoseToStrokes(
                         blueprint = blueprint,
-                        currentPose = charLayer.pose,
+                        currentPose = charLayer.pose.copy(camera = currentCam, lockedDrawingCamera = null),
                         strokes = combinedStrokes,
                         canvasWidth = w,
                         canvasHeight = h,
                         viewportAspect = viewportAspect,
                     )
-                    commitTreeChange(
-                        LayerTreeOps.updateById(layerTree, charLayer.id) { item ->
-                            if (item is Character3DLayerItem) item.copy(pose = fittedPose, visible = true) else item
-                        },
-                    )
-                    selectedJoint = null
-                    showToast("${charLayer.name} matched sketch!", 1700L)
+                    applyFittedPoseRespectingFolderCamera(activeFolder, charLayer, fittedPose, "Matched sketch locally!")
                     return@launch
                 }
 
@@ -587,50 +720,46 @@ class StudioController(
                     canvasHeight = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT,
                     maxLongEdge = 1024,
                 )
-                val solved = solvedByCharId[charLayer.id] ?: RigKinematics.solveWorldPositions(blueprint, charLayer.pose)
-                val scene = scenesByCharId[charLayer.id] ?: HamptonFormsBuilder.buildScene(blueprint, charLayer.pose, solved, viewportAspect)
                 val payload = LayerExportPayload(
                     targetLayerPngBase64 = pngBase64,
                     contextLayersPngBase64 = null,
                     targetRole = HamptonRole.GESTURE,
                     includedLayerNames = sourceSketches.map { it.name },
-                    projectedRigJson = HamptonFormsBuilder.buildSummaryJson(blueprint, charLayer.pose, solved, scene, viewportAspect).toJsonString(),
+                    projectedRigJson = null,
                     gestureTelemetryJson = null,
                 )
 
-                val result = activeMentorRepository().fitWireframeToGesture(blueprint, payload)
-                result.onSuccess { response ->
-                    val alignedPose = SketchPoseFitter.alignPoseScaleAndPositionToStrokes(
+                // 2-Stage Hybrid Pipeline:
+                // 1) Gemini Vision detects 2D sketch keypoints + depth cues + facing orientation
+                // 2) Exact 3D IK translates those landmarks onto the CharacterBlueprint's REAL proportions!
+                val result = activeMentorRepository().detectSketchKeypoints(blueprint, payload)
+                result.onSuccess { detected ->
+                    val retargetedPose = SketchPoseFitter.solvePoseFromKeypoints(
                         blueprint = blueprint,
-                        pose = response.pose.copy(characterId = blueprint.id),
+                        detected = detected,
                         strokes = combinedStrokes,
                         canvasWidth = w,
                         canvasHeight = h,
                         viewportAspect = viewportAspect,
                     )
-                    commitTreeChange(
-                        LayerTreeOps.updateById(layerTree, charLayer.id) { item ->
-                            if (item is Character3DLayerItem) item.copy(pose = alignedPose, visible = true) else item
-                        },
-                    )
-                    selectedJoint = null
-                    showToast("Posed by Gemini!", 1700L)
+                    val note = detected.proportionNotes.takeIf { it.isNotBlank() }?.take(48)
+                    val msg = if (note != null) "Retargeted: $note" else "Posed to ${blueprint.name}!"
+                    applyFittedPoseRespectingFolderCamera(activeFolder, charLayer, retargetedPose, msg)
                 }.onFailure { err ->
                     val fallbackPose = SketchPoseFitter.fitPoseToStrokes(
                         blueprint = blueprint,
-                        currentPose = charLayer.pose,
+                        currentPose = charLayer.pose.copy(camera = currentCam, lockedDrawingCamera = null),
                         strokes = combinedStrokes,
                         canvasWidth = w,
                         canvasHeight = h,
                         viewportAspect = viewportAspect,
                     )
-                    commitTreeChange(
-                        LayerTreeOps.updateById(layerTree, charLayer.id) { item ->
-                            if (item is Character3DLayerItem) item.copy(pose = fallbackPose, visible = true) else item
-                        },
+                    applyFittedPoseRespectingFolderCamera(
+                        activeFolder,
+                        charLayer,
+                        fallbackPose,
+                        "Posed locally (${err.message?.take(26) ?: "offline"})",
                     )
-                    selectedJoint = null
-                    showToast("Posed locally (${err.message?.take(26) ?: "offline"})", 2100L)
                 }
             } finally {
                 isAiBusy = false
@@ -780,14 +909,41 @@ class StudioController(
         canRedo = redoStack.isNotEmpty()
     }
 
+    private fun applyFittedPoseRespectingFolderCamera(
+        folder: LayerFolderItem?,
+        charLayer: Character3DLayerItem,
+        fittedPose: PoseRig3D,
+        toast: String,
+    ) {
+        commitTreeChange(
+            LayerTreeOps.updateById(layerTree, charLayer.id) { item ->
+                if (item is Character3DLayerItem) item.copy(pose = fittedPose, visible = true) else item
+            },
+        )
+        selectedJoint = null
+        // Never overwrite the folder's savedCamera silently! Put the fitted angle into
+        // sceneInspectCamera if it differs so the user sees exact alignment and can confirm saving it.
+        val savedCam = folder?.savedCamera ?: activeFolderCamera()
+        val angleChanged = kotlin.math.abs(fittedPose.camera.yawDeg - savedCam.yawDeg) > 3f ||
+            kotlin.math.abs(fittedPose.camera.pitchDeg - savedCam.pitchDeg) > 3f ||
+            kotlin.math.abs(fittedPose.camera.distance - savedCam.distance) > 0.6f
+        if (angleChanged) {
+            sceneInspectCamera = fittedPose.camera
+            rebuildAllCharacterScenes()
+        }
+        showToast(toast, 2200L)
+    }
+
     private fun rebuildAllCharacterScenes() {
+        val viewCam = effectiveViewportCamera()
         val chars = LayerTreeOps.allLeaves(layerTree).filterIsInstance<Character3DLayerItem>()
         val nextSolved = LinkedHashMap<String, SolvedRig3D>(chars.size)
         val nextScenes = LinkedHashMap<String, ProjectedRigScene>(chars.size)
         for (ch in chars) {
             val bp = blueprintForId(ch.blueprintId)
-            val solved = RigKinematics.solveWorldPositions(bp, ch.pose)
-            val scene = HamptonFormsBuilder.buildScene(bp, ch.pose, solved, viewportAspect)
+            val renderPose = ch.pose.copy(camera = viewCam, lockedDrawingCamera = null)
+            val solved = RigKinematics.solveWorldPositions(bp, renderPose)
+            val scene = HamptonFormsBuilder.buildScene(bp, renderPose, solved, viewportAspect)
             nextSolved[ch.id] = solved
             nextScenes[ch.id] = scene
         }
@@ -796,10 +952,12 @@ class StudioController(
     }
 
     private fun rebuildSingleCharacterScene(charLayerId: String) {
+        val viewCam = effectiveViewportCamera()
         val ch = LayerTreeOps.findById(layerTree, charLayerId) as? Character3DLayerItem ?: return
         val bp = blueprintForId(ch.blueprintId)
-        val solved = RigKinematics.solveWorldPositions(bp, ch.pose)
-        val scene = HamptonFormsBuilder.buildScene(bp, ch.pose, solved, viewportAspect)
+        val renderPose = ch.pose.copy(camera = viewCam, lockedDrawingCamera = null)
+        val solved = RigKinematics.solveWorldPositions(bp, renderPose)
+        val scene = HamptonFormsBuilder.buildScene(bp, renderPose, solved, viewportAspect)
         solvedByCharId = solvedByCharId + (charLayerId to solved)
         scenesByCharId = scenesByCharId + (charLayerId to scene)
     }

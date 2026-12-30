@@ -82,6 +82,11 @@ interface AiMentorRepository {
         payload: LayerExportPayload,
     ): Result<FitWireframeResponse>
 
+    suspend fun detectSketchKeypoints(
+        blueprint: CharacterBlueprint,
+        payload: LayerExportPayload,
+    ): Result<SketchKeypointsResponse>
+
     suspend fun critiqueSelectedLayers(
         payload: LayerExportPayload,
         scaffolding: ScaffoldingLevel,
@@ -153,6 +158,35 @@ class GeminiAiMentorRepository(
             },
         )
         decoded.copy(pose = safePose)
+    }
+
+    override suspend fun detectSketchKeypoints(
+        blueprint: CharacterBlueprint,
+        payload: LayerExportPayload,
+    ): Result<SketchKeypointsResponse> = runCatchingSuspend {
+        val requestJson = buildGenerateContentRequestJson(
+            userPrompt = HamptonPrompts.detectSketchKeypointsPrompt(blueprint),
+            responseSchema = HamptonPrompts.sketchKeypointsSchema(),
+            inlinePngsBase64 = collectPayloadImages(payload),
+        )
+        val rawBody = postGenerateContent(requestJson)
+        val modelText = extractCandidateText(rawBody)
+        val cleanJson = AiSanitizer.extractJsonFromModelText(modelText)
+        val decoded = json.decodeFromString<SketchKeypointsResponse>(cleanJson)
+        val cleanPoints = decoded.keypoints.mapValues { (_, kp) ->
+            DetectedKeypoint(
+                x = if (kp.x.isFinite()) kp.x.coerceIn(0f, 1f) else 0.5f,
+                y = if (kp.y.isFinite()) kp.y.coerceIn(0f, 1f) else 0.5f,
+                depthHint = if (kp.depthHint.isFinite()) kp.depthHint.coerceIn(-1f, 1f) else 0f,
+                confidence = if (kp.confidence.isFinite()) kp.confidence.coerceIn(0f, 1f) else 0.8f,
+            )
+        }
+        decoded.copy(
+            cameraYawDeg = if (decoded.cameraYawDeg.isFinite()) (((decoded.cameraYawDeg + 540f) % 360f) - 180f) else 0f,
+            cameraPitchDeg = if (decoded.cameraPitchDeg.isFinite()) decoded.cameraPitchDeg.coerceIn(-65f, 65f) else 0f,
+            horizonNormalizedY = if (decoded.horizonNormalizedY.isFinite()) decoded.horizonNormalizedY.coerceIn(0.1f, 0.9f) else 0.5f,
+            keypoints = cleanPoints,
+        )
     }
 
     override suspend fun critiqueSelectedLayers(
@@ -495,6 +529,20 @@ class OfflineMockAiMentorRepository : AiMentorRepository {
             ),
         )
     }
+
+    override suspend fun detectSketchKeypoints(
+        blueprint: CharacterBlueprint,
+        payload: LayerExportPayload,
+    ): Result<SketchKeypointsResponse> = Result.success(
+        SketchKeypointsResponse(
+            cameraYawDeg = 0f,
+            cameraPitchDeg = 0f,
+            horizonNormalizedY = 0.5f,
+            keypoints = emptyMap(),
+            storyRead = "Offline mode uses local stroke fitting.",
+            proportionNotes = "Connect a Gemini API key in Settings for AI vision keypoint detection.",
+        ),
+    )
 
     override suspend fun critiqueSelectedLayers(
         payload: LayerExportPayload,

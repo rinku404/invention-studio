@@ -103,6 +103,12 @@ fun StudioHudOverlay(
                     selected = controller.toolMode == StudioToolMode.ADJUST,
                     onClick = { controller.selectAdjustMode() },
                 )
+                StudioChipButton(
+                    text = "Orbit",
+                    accent = StudioColors.WarningAmber,
+                    selected = controller.toolMode == StudioToolMode.ORBIT,
+                    onClick = { controller.selectOrbitMode() },
+                )
             }
 
             VerticalHairline()
@@ -131,9 +137,14 @@ fun StudioHudOverlay(
             }
         }
 
-        // 1b. Quick View-Orientation Strip (visible ONLY while in Adjust mode!)
-        if (controller.toolMode == StudioToolMode.ADJUST) {
-            val activeYaw = controller.targetCharacterLayer()?.pose?.camera?.yawDeg ?: 0f
+        // 1b. Scene Inspection / Quick View-Orientation Strip
+        val inspectCam = controller.sceneInspectCamera
+        val showAngleStrip = controller.toolMode == StudioToolMode.ADJUST ||
+            controller.toolMode == StudioToolMode.ORBIT ||
+            inspectCam != null
+        if (showAngleStrip) {
+            val activeCam = controller.effectiveViewportCamera()
+            val folderName = controller.activeViewFolder()?.name ?: "Folder"
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -141,11 +152,37 @@ fun StudioHudOverlay(
                     .horizontalScroll(rememberScrollState())
                     .clip(RoundedCornerShape(12.dp))
                     .background(StudioColors.PanelBg)
-                    .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(12.dp))
+                    .border(
+                        width = 1.dp,
+                        color = if (inspectCam != null) StudioColors.WarningAmber else StudioColors.PanelBorder,
+                        shape = RoundedCornerShape(12.dp),
+                    )
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (inspectCam != null) {
+                    Text(
+                        text = "Scene View (${inspectCam.yawDeg.toInt()}° / ${inspectCam.pitchDeg.toInt()}°)",
+                        color = StudioColors.WarningAmber,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    StudioChipButton(
+                        text = "Back to $folderName",
+                        accent = StudioColors.ColEraseBlue,
+                        selected = false,
+                        onClick = { controller.returnToActiveFolderView() },
+                    )
+                    StudioChipButton(
+                        text = "Save to $folderName",
+                        accent = StudioColors.BalancedGreen,
+                        selected = true,
+                        onClick = { controller.requestSaveInspectCameraToFolder("Save current scene view angle") },
+                    )
+                    VerticalHairline()
+                }
                 listOf(
                     "Front" to 0f,
                     "3/4 L" to 45f,
@@ -154,12 +191,12 @@ fun StudioHudOverlay(
                     "Side R" to -90f,
                     "3/4 R" to -45f,
                 ).forEach { (label, yaw) ->
-                    val diff = kotlin.math.abs(((activeYaw - yaw + 540f) % 360f) - 180f)
+                    val diff = kotlin.math.abs(((activeCam.yawDeg - yaw + 540f) % 360f) - 180f)
                     StudioChipButton(
                         text = label,
                         accent = StudioColors.HamptonViolet,
                         selected = diff < 18f,
-                        onClick = { controller.setActiveCharacterViewYaw(yaw, label) },
+                        onClick = { controller.previewSceneViewYaw(yaw, label) },
                     )
                 }
             }
@@ -317,10 +354,12 @@ private fun IbisLayerDock(
                                 FolderRowCard(
                                     folder = rootItem,
                                     isSelected = controller.activeItemId == rootItem.id,
+                                    isActiveCamera = controller.activeViewFolderId == rootItem.id && !controller.isInspectingScene(),
                                     canMoveUp = idx > 0,
                                     canMoveDown = idx < rootTopFirst.lastIndex,
                                     canDelete = controller.layerTree.size > 1,
                                     onSelect = { controller.selectLayerItem(rootItem.id) },
+                                    onJumpCamera = { controller.jumpToFolderView(rootItem.id) },
                                     onToggleExpand = { controller.toggleFolderExpanded(rootItem.id) },
                                     onToggleVisible = { controller.toggleItemVisibility(rootItem.id) },
                                     onMoveUp = { controller.moveItemUp(rootItem.id) },
@@ -423,10 +462,12 @@ private fun IbisLayerDock(
 private fun FolderRowCard(
     folder: LayerFolderItem,
     isSelected: Boolean,
+    isActiveCamera: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     canDelete: Boolean,
     onSelect: () -> Unit,
+    onJumpCamera: () -> Unit,
     onToggleExpand: () -> Unit,
     onToggleVisible: () -> Unit,
     onMoveUp: () -> Unit,
@@ -458,15 +499,36 @@ private fun FolderRowCard(
             active = folder.visible,
             onClick = onToggleVisible,
         )
-        Text(
-            text = "📁 ${folder.name} (${folder.children.size})",
-            color = StudioColors.TextPrimary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "📁 ${folder.name} (${folder.children.size})",
+                color = StudioColors.TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Box(
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(if (isActiveCamera) StudioColors.BalancedGreen.copy(alpha = 0.25f) else StudioColors.StudioBg)
+                    .border(
+                        width = 1.dp,
+                        color = if (isActiveCamera) StudioColors.BalancedGreen else StudioColors.PanelBorder,
+                        shape = RoundedCornerShape(5.dp),
+                    )
+                    .clickable(onClick = onJumpCamera)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    text = "📷 ${folder.savedCamera.yawDeg.toInt()}° / ${folder.savedCamera.pitchDeg.toInt()}°",
+                    color = if (isActiveCamera) StudioColors.BalancedGreen else StudioColors.TextMuted,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
         SmallIconChip(text = "▲", active = canMoveUp, enabled = canMoveUp, onClick = onMoveUp)
         SmallIconChip(text = "▼", active = canMoveDown, enabled = canMoveDown, onClick = onMoveDown)
         if (canDelete) {

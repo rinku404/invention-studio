@@ -1,6 +1,7 @@
 package com.inventionstudio.compose
 
 import com.inventionstudio.canvas.VectorStroke
+import com.inventionstudio.rig3d.CameraSpec
 import com.inventionstudio.rig3d.CharacterBlueprint
 import com.inventionstudio.rig3d.CharacterPresets
 import com.inventionstudio.rig3d.PoseRig3D
@@ -52,20 +53,22 @@ data class LayerFolderItem(
     override val visible: Boolean = true,
     override val opacity: Float = 1.0f,
     val expanded: Boolean = true,
+    val savedCamera: CameraSpec = defaultFolderCamera(CharacterPresets.Natural75),
     val children: List<StudioLayerItem> = emptyList(),
 ) : StudioLayerItem
 
+fun defaultFolderCamera(blueprint: CharacterBlueprint): CameraSpec = CameraSpec(
+    yawDeg = 0f,
+    pitchDeg = 0f,
+    distance = 11.2f,
+    fovDeg = 38f,
+    targetY = blueprint.dimensions.headHeightUnits * 0.5f,
+    horizonNormalizedY = 0.5f,
+)
+
 fun frontFacingNeutralPose(blueprint: CharacterBlueprint): PoseRig3D {
     val neutral = PoseRig3D.neutral(blueprint)
-    return neutral.copy(
-        camera = neutral.camera.copy(
-            yawDeg = 0f,
-            pitchDeg = 0f,
-            distance = 11.2f,
-            targetY = blueprint.dimensions.headHeightUnits * 0.5f,
-            horizonNormalizedY = 0.5f,
-        ),
-    )
+    return neutral.copy(camera = defaultFolderCamera(blueprint))
 }
 
 data class ResolvedRenderLayer(
@@ -83,6 +86,7 @@ object LayerTreeOps {
             visible = true,
             opacity = 1f,
             expanded = true,
+            savedCamera = defaultFolderCamera(blueprint),
             children = listOf(
                 Character3DLayerItem(
                     id = "char_1",

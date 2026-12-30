@@ -1,6 +1,9 @@
 package com.inventionstudio.compose
 
+import com.inventionstudio.ai.DetectedKeypoint
+import com.inventionstudio.ai.SketchKeypointsResponse
 import com.inventionstudio.canvas.VectorStroke
+import com.inventionstudio.rig3d.CameraSpec
 import com.inventionstudio.rig3d.CharacterBlueprint
 import com.inventionstudio.rig3d.DEG_TO_RAD
 import com.inventionstudio.rig3d.EulerAngles
@@ -29,6 +32,224 @@ import kotlin.math.tan
  * 3D-constrained IK arms & legs in the active camera view.
  */
 object SketchPoseFitter {
+
+    /**
+     * Stage-2 Hybrid Solver: Translates Gemini Vision's detected 2D sketch keypoints, depth hints,
+     * and viewing orientation (`cameraYawDeg`, `cameraPitchDeg`) cleanly onto the selected
+     * [CharacterBlueprint]'s REAL anatomical proportions using deterministic 3D-constrained IK.
+     *
+     * Even if the user's sketch has stylized or rough proportions, every bone obeys [blueprint]'s
+     * true head-height proportions while matching the sketch's limb directions, spine curve,
+     * foreshortening depth, and viewing angle!
+     */
+    fun solvePoseFromKeypoints(
+        blueprint: CharacterBlueprint,
+        detected: SketchKeypointsResponse,
+        strokes: List<VectorStroke>,
+        canvasWidth: Float,
+        canvasHeight: Float,
+        viewportAspect: Float,
+    ): PoseRig3D {
+        val confident = detected.keypoints.filterValues { it.confidence >= 0.30f }
+        if (confident.size < 3) {
+            return fitPoseToStrokes(
+                blueprint = blueprint,
+                currentPose = frontFacingNeutralPose(blueprint).copy(
+                    camera = defaultFolderCamera(blueprint).copy(
+                        yawDeg = detected.cameraYawDeg,
+                        pitchDeg = detected.cameraPitchDeg,
+                        horizonNormalizedY = detected.horizonNormalizedY,
+                    ),
+                ),
+                strokes = strokes,
+                canvasWidth = canvasWidth,
+                canvasHeight = canvasHeight,
+                viewportAspect = viewportAspect,
+            )
+        }
+
+        val charHeight = blueprint.dimensions.headHeightUnits
+        val fovDeg = 38f
+        val fovRad = fovDeg * DEG_TO_RAD
+        val halfTan = tan(fovRad * 0.5f).coerceAtLeast(0.15f)
+
+        val minY = confident.values.minOf { it.y }
+        val maxY = confident.values.maxOf { it.y }
+        val minX = confident.values.minOf { it.x }
+        val maxX = confident.values.maxOf { it.x }
+        val kpSpan = max((maxY - minY), (maxX - minX) * 0.85f).coerceIn(0.14f, 0.92f)
+        val initialDist = (charHeight / (2f * halfTan * kpSpan)).coerceIn(4.8f, 24.0f)
+
+        val targetCam = CameraSpec(
+            yawDeg = detected.cameraYawDeg,
+            pitchDeg = detected.cameraPitchDeg,
+            distance = initialDist,
+            fovDeg = fovDeg,
+            targetY = charHeight * 0.5f,
+            horizonNormalizedY = detected.horizonNormalizedY.coerceIn(0.15f, 0.85f),
+        )
+        var pose = PoseRig3D.neutral(blueprint).copy(
+            camera = targetCam,
+            lockedDrawingCamera = null,
+        )
+
+        // 1. Orient spine (Pelvis -> Thoracic -> Neck -> Cranium) to match detected torso axis in camera view
+        val kpPelvis = confident[JointId.PELVIS_ROOT]
+        val kpThoracic = confident[JointId.THORACIC] ?: confident[JointId.NECK_BASE_C7]
+        val kpHead = confident[JointId.CRANIUM]
+        val yawRad = detected.cameraYawDeg * DEG_TO_RAD
+        val cosYaw = cos(yawRad)
+        val sinYaw = sin(yawRad)
+
+        val rots = pose.jointRotations.toMutableMap()
+        if (kpPelvis != null && kpThoracic != null) {
+            val dx = (kpThoracic.x - kpPelvis.x) * viewportAspect
+            val dy = kpPelvis.y - kpThoracic.y // positive when thoracic is above pelvis
+            val torsoTiltDeg = (atan2(dx, dy.coerceAtLeast(0.02f)) * RAD_TO_DEG).coerceIn(-65f, 65f)
+            val depthLeanDeg = ((kpThoracic.depthHint - kpPelvis.depthHint) * 32f).coerceIn(-35f, 35f)
+            rots[JointId.PELVIS_ROOT] = JointRomConstraints.clamp(
+                JointId.PELVIS_ROOT,
+                EulerAngles(
+                    pitchDeg = -torsoTiltDeg * sinYaw * 0.45f + depthLeanDeg * 0.45f,
+                    yawDeg = 0f,
+                    rollDeg = -torsoTiltDeg * cosYaw * 0.45f,
+                ),
+            )
+            rots[JointId.LUMBAR] = JointRomConstraints.clamp(
+                JointId.LUMBAR,
+                EulerAngles(
+                    pitchDeg = -torsoTiltDeg * sinYaw * 0.30f + depthLeanDeg * 0.35f,
+                    yawDeg = 0f,
+                    rollDeg = -torsoTiltDeg * cosYaw * 0.30f,
+                ),
+            )
+            rots[JointId.THORACIC] = JointRomConstraints.clamp(
+                JointId.THORACIC,
+                EulerAngles(
+                    pitchDeg = -torsoTiltDeg * sinYaw * 0.25f + depthLeanDeg * 0.20f,
+                    yawDeg = 0f,
+                    rollDeg = -torsoTiltDeg * cosYaw * 0.25f,
+                ),
+            )
+        }
+        if (kpThoracic != null && kpHead != null) {
+            val hdx = (kpHead.x - kpThoracic.x) * viewportAspect
+            val hdy = (kpThoracic.y - kpHead.y).coerceAtLeast(0.02f)
+            val headTiltDeg = (atan2(hdx, hdy) * RAD_TO_DEG * 0.5f).coerceIn(-25f, 25f)
+            rots[JointId.CRANIUM] = JointRomConstraints.clamp(
+                JointId.CRANIUM,
+                EulerAngles(
+                    pitchDeg = ((kpHead.depthHint - kpThoracic.depthHint) * 20f).coerceIn(-20f, 20f),
+                    yawDeg = 0f,
+                    rollDeg = -headTiltDeg * cosYaw,
+                ),
+            )
+        }
+        pose = pose.copy(jointRotations = rots)
+
+        // 2. Align rig scale & root position cleanly onto the detected sketch keypoints (or strokes)
+        pose = alignPoseScaleAndPositionToStrokes(
+            blueprint = blueprint,
+            pose = pose,
+            strokes = strokes,
+            canvasWidth = canvasWidth,
+            canvasHeight = canvasHeight,
+            viewportAspect = viewportAspect,
+        )
+
+        // Helper: Translate a detected sketch limb joint into a direction-preserving target scaled
+        // onto the REAL character's bone proportions!
+        fun retargetLimbJoint(
+            anchorJoint: JointId,
+            kpAnchor: DetectedKeypoint?,
+            kpMid: DetectedKeypoint?,
+            kpEnd: DetectedKeypoint?,
+            midJoint: JointId,
+            endJoint: JointId,
+        ) {
+            if (kpEnd == null && kpMid == null) return
+            val solved = RigKinematics.solveWorldPositions(blueprint, pose)
+            val scene = HamptonFormsBuilder.buildScene(blueprint, pose, solved, viewportAspect)
+            val rigAnchorPos = scene.jointHandles.firstOrNull { it.jointId == anchorJoint }?.pos ?: return
+
+            // If we have both anchor and end in the sketch, translate the end relative to the REAL rig's anchor
+            // so even if the sketch's torso was shorter/wider, the limb points in the EXACT drawn direction!
+            if (kpMid != null) {
+                val targetMid = if (kpAnchor != null) {
+                    Vec2(
+                        x = (rigAnchorPos.x + (kpMid.x - kpAnchor.x)).coerceIn(0f, 1f),
+                        y = (rigAnchorPos.y + (kpMid.y - kpAnchor.y)).coerceIn(0f, 1f),
+                    )
+                } else {
+                    Vec2(kpMid.x, kpMid.y)
+                }
+                pose = IkSolver3D.dragJointScreen(blueprint, pose, midJoint, targetMid, viewportAspect)
+                if (abs(kpMid.depthHint) > 0.12f) {
+                    pose = IkSolver3D.adjustJointDepth(blueprint, pose, midJoint, kpMid.depthHint * 1.4f, viewportAspect)
+                }
+            }
+            if (kpEnd != null) {
+                val targetEnd = if (kpAnchor != null) {
+                    Vec2(
+                        x = (rigAnchorPos.x + (kpEnd.x - kpAnchor.x)).coerceIn(0f, 1f),
+                        y = (rigAnchorPos.y + (kpEnd.y - kpAnchor.y)).coerceIn(0f, 1f),
+                    )
+                } else {
+                    Vec2(kpEnd.x, kpEnd.y)
+                }
+                pose = IkSolver3D.dragJointScreen(blueprint, pose, endJoint, targetEnd, viewportAspect)
+                if (abs(kpEnd.depthHint) > 0.12f) {
+                    pose = IkSolver3D.adjustJointDepth(blueprint, pose, endJoint, kpEnd.depthHint * 1.8f, viewportAspect)
+                }
+            }
+        }
+
+        // 3. Two-pass 3D-constrained IK retargeting for all 4 limbs onto REAL character proportions
+        repeat(2) {
+            retargetLimbJoint(
+                anchorJoint = JointId.SHOULDER_L,
+                kpAnchor = confident[JointId.SHOULDER_L],
+                kpMid = confident[JointId.ELBOW_L],
+                kpEnd = confident[JointId.WRIST_L],
+                midJoint = JointId.ELBOW_L,
+                endJoint = JointId.WRIST_L,
+            )
+            retargetLimbJoint(
+                anchorJoint = JointId.SHOULDER_R,
+                kpAnchor = confident[JointId.SHOULDER_R],
+                kpMid = confident[JointId.ELBOW_R],
+                kpEnd = confident[JointId.WRIST_R],
+                midJoint = JointId.ELBOW_R,
+                endJoint = JointId.WRIST_R,
+            )
+            retargetLimbJoint(
+                anchorJoint = JointId.HIP_L,
+                kpAnchor = confident[JointId.HIP_L],
+                kpMid = confident[JointId.KNEE_L],
+                kpEnd = confident[JointId.ANKLE_L],
+                midJoint = JointId.KNEE_L,
+                endJoint = JointId.ANKLE_L,
+            )
+            retargetLimbJoint(
+                anchorJoint = JointId.HIP_R,
+                kpAnchor = confident[JointId.HIP_R],
+                kpMid = confident[JointId.KNEE_R],
+                kpEnd = confident[JointId.ANKLE_R],
+                midJoint = JointId.KNEE_R,
+                endJoint = JointId.ANKLE_R,
+            )
+        }
+
+        // Final position polish so the retargeted character sits cleanly over the sketch
+        return alignPoseScaleAndPositionToStrokes(
+            blueprint = blueprint,
+            pose = pose,
+            strokes = strokes,
+            canvasWidth = canvasWidth,
+            canvasHeight = canvasHeight,
+            viewportAspect = viewportAspect,
+        )
+    }
 
     /**
      * Keeps a Gemini-generated (or existing) 3D pose's exact joint angles and camera viewing orientation

@@ -1,6 +1,7 @@
 package com.inventionstudio.ai
 
 import com.inventionstudio.geometry.HamptonRole
+import com.inventionstudio.rig3d.JointId
 import com.inventionstudio.rig3d.PoseRig3D
 import com.inventionstudio.rig3d.Vec2
 import kotlinx.serialization.Serializable
@@ -94,6 +95,34 @@ data class FitWireframeResponse(
     val pose: PoseRig3D,
     val storyRead: String,
     val contrappostoNotes: String,
+)
+
+/**
+ * Detected 2D anatomical landmark on the artist's sketch plus relative camera-depth hint.
+ * [x], [y] are normalized [0..1] top-left image coordinates; [depthHint] is [-1..+1] where
+ * negative = closer toward camera, 0 = neutral body plane, positive = farther away from camera.
+ */
+@Serializable
+data class DetectedKeypoint(
+    val x: Float,
+    val y: Float,
+    val depthHint: Float = 0f,
+    val confidence: Float = 1f,
+)
+
+/**
+ * Vision-detected 2D skeleton keypoints, foreshortening depth cues, and viewing orientation
+ * extracted from the artist's sketch so our deterministic 3D IK solver can retarget the pose
+ * cleanly onto the selected [CharacterBlueprint]'s real anatomical proportions.
+ */
+@Serializable
+data class SketchKeypointsResponse(
+    val cameraYawDeg: Float = 0f,
+    val cameraPitchDeg: Float = 0f,
+    val horizonNormalizedY: Float = 0.5f,
+    val keypoints: Map<JointId, DetectedKeypoint> = emptyMap(),
+    val storyRead: String = "",
+    val proportionNotes: String = "",
 )
 
 /**

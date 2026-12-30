@@ -251,6 +251,8 @@ fun StudioCanvasViewport(
                                 val canvasPos = currentTransform.screenToCanvas(change.position)
 
                                 dragMode = when {
+                                    toolMode == StudioToolMode.ORBIT -> ActiveDragMode.ORBIT_CAMERA
+
                                     toolMode == StudioToolMode.ADJUST -> {
                                         val charId = controller.targetCharacterLayer()?.id
                                         val scene = charId?.let { controller.scenesByCharId[it] }

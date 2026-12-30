@@ -105,6 +105,14 @@ fun InventionStudioApp(
                         onDismiss = { showUpdateDialog = false },
                     )
                 }
+
+                controller.pendingFolderCameraChange?.let { pending ->
+                    ConfirmFolderCameraDialog(
+                        pending = pending,
+                        onConfirm = { controller.confirmFolderCameraChange() },
+                        onDismiss = { controller.cancelFolderCameraChange() },
+                    )
+                }
             }
         }
     }

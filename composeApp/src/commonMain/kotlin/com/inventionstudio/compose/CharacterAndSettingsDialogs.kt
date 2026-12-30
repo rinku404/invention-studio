@@ -791,6 +791,83 @@ fun AppUpdateDialog(
 }
 
 @Composable
+fun ConfirmFolderCameraDialog(
+    pending: PendingFolderCameraChange,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 380.dp, max = 500.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(StudioColors.PanelBg)
+                .border(1.dp, StudioColors.WarningAmber, RoundedCornerShape(16.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Change Saved Camera for \"${pending.folderName}\"?",
+                color = StudioColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Are you sure you want to overwrite the saved camera coordinates stored on this folder?",
+                color = StudioColors.TextMuted,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioColors.PanelElevated)
+                    .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(10.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val cur = pending.currentCamera
+                val next = pending.proposedCamera
+                Text(
+                    text = "Current: Yaw ${cur.yawDeg.toInt()}° · Pitch ${cur.pitchDeg.toInt()}° · Dist ${((cur.distance * 10f).roundToInt() / 10f)}",
+                    color = StudioColors.TextMuted,
+                    fontSize = 11.sp,
+                )
+                Text(
+                    text = "New:     Yaw ${next.yawDeg.toInt()}° · Pitch ${next.pitchDeg.toInt()}° · Dist ${((next.distance * 10f).roundToInt() / 10f)}",
+                    color = StudioColors.BalancedGreen,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StudioChipButton(
+                    text = "Cancel",
+                    accent = StudioColors.TextMuted,
+                    selected = false,
+                    onClick = onDismiss,
+                )
+                Spacer(Modifier.width(8.dp))
+                StudioChipButton(
+                    text = "Yes, Update Camera",
+                    accent = StudioColors.BalancedGreen,
+                    selected = true,
+                    onClick = onConfirm,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun studioTextFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedTextColor = StudioColors.TextPrimary,
     unfocusedTextColor = StudioColors.TextPrimary,

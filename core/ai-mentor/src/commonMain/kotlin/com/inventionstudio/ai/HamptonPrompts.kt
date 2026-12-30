@@ -84,6 +84,38 @@ object HamptonPrompts {
         """.trimIndent()
     }
 
+    fun detectSketchKeypointsPrompt(
+        blueprint: CharacterBlueprint,
+    ): String {
+        val d = blueprint.dimensions.coerced()
+        return """
+            Task: Analyze the attached hand-drawn figure sketch (`targetLayerPng`) and extract the EXACT 2D anatomical landmark positions of the figure as drawn, plus its 3D viewing angle and depth foreshortening cues.
+            Do NOT try to output raw Euler angles—our deterministic 3D IK solver will translate your detected 2D landmarks onto character "${blueprint.name}" (${d.headHeightUnits} heads tall).
+
+            Coordinate System for `keypoints`:
+            - `x` in [0.0..1.0] from LEFT edge (0.0) to RIGHT edge (1.0) of the image.
+            - `y` in [0.0..1.0] from TOP edge (0.0) to BOTTOM edge (1.0) of the image.
+            - `depthHint` in [-1.0..+1.0]: negative = limb/joint coming CLOSER toward the viewer, 0.0 = neutral torso plane, positive = receding FARTHER away from the viewer.
+            - `confidence` in [0.0..1.0]: how clearly that joint is drawn or strongly implied (use < 0.3 if completely absent/off-canvas).
+            - Be careful with anatomical Left (`_L`) vs Right (`_R`) of the CHARACTER'S OWN BODY:
+              * In a FRONT view (`cameraYawDeg = 0`), the character's RIGHT side (`_R`) is on screen-LEFT (smaller x) and character's LEFT side (`_L`) is on screen-RIGHT (larger x).
+              * In a BACK view (`cameraYawDeg = 180`), the character's LEFT side (`_L`) is on screen-LEFT and RIGHT side (`_R`) is on screen-RIGHT.
+
+            Camera Viewing Orientation (`cameraYawDeg`, `cameraPitchDeg`):
+            - `cameraYawDeg = 0`   -> Front view (character faces viewer).
+            - `cameraYawDeg = +45` -> 3/4 front view, character facing SCREEN-LEFT.
+            - `cameraYawDeg = +90` -> Side profile, character facing SCREEN-LEFT.
+            - `cameraYawDeg = 180` -> Back view (character faces away).
+            - `cameraYawDeg = -45` -> 3/4 front view, character facing SCREEN-RIGHT.
+            - `cameraYawDeg = -90` -> Side profile, character facing SCREEN-RIGHT.
+            - `cameraPitchDeg > 0` -> High-angle looking down; `< 0` -> Low-angle looking up.
+
+            Locate all visible/implied joints among: CRANIUM, NECK_BASE_C7, THORACIC, PELVIS_ROOT, SHOULDER_L, SHOULDER_R, ELBOW_L, ELBOW_R, WRIST_L, WRIST_R, HIP_L, HIP_R, KNEE_L, KNEE_R, ANKLE_L, ANKLE_R.
+            Also note in `proportionNotes` how the sketch's drawn proportions compare to ${d.headHeightUnits} heads (e.g. head size, leg length, torso ratio).
+            Return JSON strictly matching `SketchKeypointsResponse`.
+        """.trimIndent()
+    }
+
     fun fitWireframePrompt(
         blueprint: CharacterBlueprint,
         gestureTelemetryJson: String? = null,
@@ -298,6 +330,67 @@ object HamptonPrompts {
             },
         )
         put("required", jsonArrayOf("targetLayerRole", "overallRead", "coachingCards", "redlinePaths", "landmarkPins"))
+    }
+
+    fun sketchKeypointsSchema(): JsonObject = buildJsonObject {
+        val coreJoints = listOf(
+            JointId.CRANIUM,
+            JointId.NECK_BASE_C7,
+            JointId.THORACIC,
+            JointId.PELVIS_ROOT,
+            JointId.SHOULDER_L,
+            JointId.SHOULDER_R,
+            JointId.ELBOW_L,
+            JointId.ELBOW_R,
+            JointId.WRIST_L,
+            JointId.WRIST_R,
+            JointId.HIP_L,
+            JointId.HIP_R,
+            JointId.KNEE_L,
+            JointId.KNEE_R,
+            JointId.ANKLE_L,
+            JointId.ANKLE_R,
+        )
+        put("type", "OBJECT")
+        put(
+            "properties",
+            buildJsonObject {
+                put("cameraYawDeg", numberSchema())
+                put("cameraPitchDeg", numberSchema())
+                put("horizonNormalizedY", numberSchema())
+                put(
+                    "keypoints",
+                    buildJsonObject {
+                        put("type", "OBJECT")
+                        put(
+                            "properties",
+                            buildJsonObject {
+                                for (joint in coreJoints) {
+                                    put(joint.name, detectedKeypointSchema())
+                                }
+                            },
+                        )
+                    },
+                )
+                put("storyRead", stringSchema())
+                put("proportionNotes", stringSchema())
+            },
+        )
+        put("required", jsonArrayOf("cameraYawDeg", "cameraPitchDeg", "horizonNormalizedY", "keypoints", "storyRead", "proportionNotes"))
+    }
+
+    private fun detectedKeypointSchema(): JsonObject = buildJsonObject {
+        put("type", "OBJECT")
+        put(
+            "properties",
+            buildJsonObject {
+                put("x", numberSchema())
+                put("y", numberSchema())
+                put("depthHint", numberSchema())
+                put("confidence", numberSchema())
+            },
+        )
+        put("required", jsonArrayOf("x", "y", "depthHint", "confidence"))
     }
 
     private fun inventionPromptCardSchema(): JsonObject = buildJsonObject {
