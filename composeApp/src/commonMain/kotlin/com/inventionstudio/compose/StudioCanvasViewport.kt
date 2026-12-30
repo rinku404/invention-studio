@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -102,6 +103,10 @@ fun StudioCanvasViewport(
     var eraserCursorCanvas by remember { mutableStateOf<Offset?>(null) }
     var lastSingleFingerTapMs by remember { mutableStateOf(0L) }
     var lastSingleFingerTapPos by remember { mutableStateOf(Offset.Zero) }
+    var lastTwoFingerTapMs by remember { mutableStateOf(0L) }
+    var twoFingerTapCount by remember { mutableIntStateOf(0) }
+    var twoFingerUndo1 by remember { mutableStateOf(false) }
+    var twoFingerUndo2 by remember { mutableStateOf(false) }
 
     val fitScale = remember(viewportSize) {
         val w = viewportSize.width.toFloat().coerceAtLeast(100f)
@@ -130,12 +135,24 @@ fun StudioCanvasViewport(
             .background(StudioColors.StudioBg)
             .onSizeChanged { newSize ->
                 viewportSize = newSize
+                controller.viewportSizePx = Size(newSize.width.toFloat(), newSize.height.toFloat())
                 controller.updateViewportAspect(PAPER_ASPECT)
             },
     ) {
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
+                .pointerInput(controller) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            val nonTouch = ev.changes.firstOrNull { it.type != PointerType.Touch }
+                            if (nonTouch != null) {
+                                controller.lastStylusScreenPos = nonTouch.position
+                            }
+                        }
+                    }
+                }
                 .pointerInput(
                     controller,
                     controller.screenMode,
@@ -251,15 +268,44 @@ fun StudioCanvasViewport(
                                     liveTick++
                                 }
 
-                                // Fire clean multi-finger quick taps & 1-finger double-tap Radial Pie Menu!
+                                // Fire clean multi-finger quick taps (max 3 fingers!) & 1-finger double-tap Radial Pie Menu
                                 val endMs = changes.firstOrNull()?.uptimeMillis ?: gestureStartMs
                                 val durationMs = endMs - gestureStartMs
-                                if (touchOnlyGesture && maxTouchFingers >= 1 && durationMs in 0L..320L && maxTouchDriftPx < 22f) {
+                                if (touchOnlyGesture && maxTouchFingers in 1..3 && durationMs in 0L..320L && maxTouchDriftPx < 24f) {
                                     when (maxTouchFingers) {
-                                        2 -> controller.undo()
-                                        3 -> controller.redo()
-                                        4, 5 -> controller.toggleZenFullscreen()
+                                        2 -> {
+                                            val dt = endMs - lastTwoFingerTapMs
+                                            if (dt in 1L..400L && twoFingerTapCount >= 1) {
+                                                twoFingerTapCount++
+                                            } else {
+                                                twoFingerTapCount = 1
+                                                twoFingerUndo1 = false
+                                                twoFingerUndo2 = false
+                                            }
+                                            lastTwoFingerTapMs = endMs
+                                            when (twoFingerTapCount) {
+                                                1 -> twoFingerUndo1 = controller.undo()
+                                                2 -> twoFingerUndo2 = controller.undo()
+                                                else -> {
+                                                    // 2-finger triple-tap -> Zen Fullscreen (silently roll back optimistic undos)
+                                                    if (twoFingerUndo2) controller.redo(silent = true)
+                                                    if (twoFingerUndo1) controller.redo(silent = true)
+                                                    twoFingerTapCount = 0
+                                                    lastTwoFingerTapMs = 0L
+                                                    twoFingerUndo1 = false
+                                                    twoFingerUndo2 = false
+                                                    controller.toggleZenFullscreen()
+                                                }
+                                            }
+                                        }
+                                        3 -> {
+                                            twoFingerTapCount = 0
+                                            lastTwoFingerTapMs = 0L
+                                            controller.redo()
+                                        }
                                         1 -> {
+                                            twoFingerTapCount = 0
+                                            lastTwoFingerTapMs = 0L
                                             val dt = endMs - lastSingleFingerTapMs
                                             val dist = hypot(
                                                 lastSingleTouchPos.x - lastSingleFingerTapPos.x,

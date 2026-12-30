@@ -155,8 +155,10 @@ class StudioController(
     var layersExpanded by mutableStateOf(true)
     var zenFullscreenMode by mutableStateOf(false)
 
-    // Floating Blender-style Radial Pie Menu state (opened by 1-finger double-tap!)
+    // Floating Blender-style Radial Pie Menu state (opened by 1-finger double-tap or Asset Editor S-Pen button)
     var pieMenuScreenPos by mutableStateOf<androidx.compose.ui.geometry.Offset?>(null)
+    var lastStylusScreenPos by mutableStateOf<androidx.compose.ui.geometry.Offset?>(null)
+    var viewportSizePx by mutableStateOf(androidx.compose.ui.geometry.Size(2000f, 1200f))
 
     // Spring-loaded Left Rail hold ("clutch") state
     private var clutchSavedSceneTool: SceneToolMode? = null
@@ -342,11 +344,20 @@ class StudioController(
     fun toggleZenFullscreen() {
         zenFullscreenMode = !zenFullscreenMode
         pieMenuScreenPos = null
-        showToast(if (zenFullscreenMode) "Zen Mode ON · 4-finger tap to restore" else "Zen Mode OFF")
+        showToast(if (zenFullscreenMode) "Zen Mode ON · 2-finger 3× tap to restore" else "Zen Mode OFF")
     }
 
     fun openPieMenuAt(screenPos: androidx.compose.ui.geometry.Offset) {
         pieMenuScreenPos = screenPos
+    }
+
+    fun togglePieMenuAtStylus() {
+        if (pieMenuScreenPos != null) {
+            pieMenuScreenPos = null
+        } else {
+            pieMenuScreenPos = lastStylusScreenPos
+                ?: androidx.compose.ui.geometry.Offset(viewportSizePx.width * 0.5f, viewportSizePx.height * 0.5f)
+        }
     }
 
     fun dismissPieMenu() {
@@ -1643,7 +1654,14 @@ class StudioController(
 
     fun handleSPenAction(action: SPenButtonAction) {
         if (screenMode == EditorScreenMode.ASSET_EDITOR) {
-            if (action == SPenButtonAction.UNDO) undo()
+            when (action) {
+                SPenButtonAction.TOGGLE_ERASER,
+                SPenButtonAction.TOGGLE_AI_OVERLAY -> togglePieMenuAtStylus()
+                SPenButtonAction.UNDO -> {
+                    val ok = undo()
+                    if (!ok) showToast("Nothing to undo")
+                }
+            }
             return
         }
         when (action) {
@@ -1703,13 +1721,13 @@ class StudioController(
         return true
     }
 
-    fun redo(): Boolean {
+    fun redo(silent: Boolean = false): Boolean {
         if (screenMode == EditorScreenMode.ASSET_EDITOR) {
             val next = assetRedoStack.removeLastOrNull() ?: return false
             assetUndoStack.addLast(editingAssetDraft)
             editingAssetDraft = next
             rebuildAssetEditorScene()
-            showToast("Redo")
+            if (!silent) showToast("Redo")
             return true
         }
         val next = redoStack.removeLastOrNull() ?: return false
@@ -1717,7 +1735,7 @@ class StudioController(
         layerTree = next
         rebuildAll3DScenes()
         updateUndoFlags()
-        showToast("Redo")
+        if (!silent) showToast("Redo")
         return true
     }
 

@@ -553,9 +553,9 @@ fun SettingsDialog(
                     fontWeight = FontWeight.Bold,
                 )
                 Text("• 1-Finger Double-Tap = Floating Radial Pie Menu", color = Color(0xFFCBD5E1), fontSize = 11.sp)
-                Text("• 2-Finger Tap = Undo · 3-Finger Tap = Redo · 4-Finger Tap = Zen Fullscreen", color = Color(0xFFCBD5E1), fontSize = 11.sp)
-                Text("• Hold Left Rail Tool = Spring-Loaded Clutch (snaps back on release!)", color = Color(0xFFCBD5E1), fontSize = 11.sp)
-                Text("• S-Pen Button: 1 Tap = Eraser · 2 Fast Taps = Undo · Long Press = Toggle 3D", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                Text("• 2-Finger Tap = Undo · 3-Finger Tap = Redo · 2-Finger Triple-Tap = Zen Fullscreen", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                Text("• Hold Left Rail Tool = Spring-Loaded Clutch (snaps back on release)", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                Text("• S-Pen Button: Scene = Eraser / Undo / Toggle 3D · Asset Editor = Radial Pie Menu / Undo", color = Color(0xFFCBD5E1), fontSize = 11.sp)
 
                 Spacer(Modifier.height(4.dp))
                 Box(
