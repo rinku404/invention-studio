@@ -38,7 +38,9 @@ data class CustomFormNode(
     val depth: Float = 0.6f,
     val topTaper: Float = 0.9f,
     val bottomTaper: Float = 0.9f,
-    val mirrorOf: String? = null
+    val mirrorOf: String? = null,
+    val visible: Boolean = true,
+    val locked: Boolean = false
 ) {
     fun coerced(): CustomFormNode = copy(
         width = width.coerceIn(0.12f, 4.0f),

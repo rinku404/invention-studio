@@ -237,6 +237,7 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                     name = item.name,
                     subtitle = "${bp.name} · ${item.children.size} planes",
                     visible = item.visible,
+                    locked = item.locked,
                     expanded = item.expanded,
                     selected = isSel,
                     accent = StudioColors.HamptonViolet,
@@ -244,6 +245,7 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                     onSelect = { controller.selectLayerItem(item.id) },
                     onToggleExpand = { controller.toggleAssetExpanded(item.id) },
                     onToggleVisible = { controller.toggleItemVisibility(item.id) },
+                    onToggleLocked = { controller.toggleItemLocked(item.id) },
                     onAddChildSketch = { controller.addChildSketchToAsset(item.id) },
                     onEditAsset = null,
                     onMoveUp = { controller.moveItemUp(item.id) },
@@ -259,6 +261,7 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                             onSelect = { controller.selectLayerItem(child.id) },
                             onDoubleTapFlat = { controller.enterSketchFlatEdit(child.id) },
                             onToggleVisible = { controller.toggleItemVisibility(child.id) },
+                            onToggleLocked = { controller.toggleItemLocked(child.id) },
                             onDelete = { controller.deleteItem(child.id) },
                         )
                     }
@@ -270,6 +273,7 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                     name = item.name,
                     subtitle = "${item.blueprint.nodes.size} joints · ${item.children.size} planes",
                     visible = item.visible,
+                    locked = item.locked,
                     expanded = item.expanded,
                     selected = isSel,
                     accent = StudioColors.BalancedGreen,
@@ -277,6 +281,7 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                     onSelect = { controller.selectLayerItem(item.id) },
                     onToggleExpand = { controller.toggleAssetExpanded(item.id) },
                     onToggleVisible = { controller.toggleItemVisibility(item.id) },
+                    onToggleLocked = { controller.toggleItemLocked(item.id) },
                     onAddChildSketch = { controller.addChildSketchToAsset(item.id) },
                     onEditAsset = { controller.openAssetInFullScreenEditor(item.blueprint, targetLayerId = item.id) },
                     onMoveUp = { controller.moveItemUp(item.id) },
@@ -292,6 +297,7 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                             onSelect = { controller.selectLayerItem(child.id) },
                             onDoubleTapFlat = { controller.enterSketchFlatEdit(child.id) },
                             onToggleVisible = { controller.toggleItemVisibility(child.id) },
+                            onToggleLocked = { controller.toggleItemLocked(child.id) },
                             onDelete = { controller.deleteItem(child.id) },
                         )
                     }
@@ -306,17 +312,18 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                         .background(if (isSel) Color(0xFF222B3B) else StudioColors.PanelElevated)
                         .border(1.dp, if (isSel) StudioColors.ColEraseBlue else StudioColors.PanelBorder, RoundedCornerShape(9.dp))
                         .clickable { controller.selectLayerItem(item.id) }
-                        .padding(horizontal = 7.dp, vertical = 6.dp),
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     EyeToggleButton(item.visible) { controller.toggleItemVisibility(item.id) }
-                    StudioVectorIcon(StudioIcon.PEN, StudioColors.ColEraseBlue, 13.dp)
+                    LockToggleButton(item.locked) { controller.toggleItemLocked(item.id) }
+                    StudioVectorIcon(StudioIcon.PEN, StudioColors.ColEraseBlue, 12.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(item.name, color = StudioColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("2D Sketch · ${item.strokes.size} strokes", color = StudioColors.TextMuted, fontSize = 8.5.sp)
+                        Text("2D Sketch · ${item.strokes.size} strokes", color = StudioColors.TextMuted, fontSize = 8.sp)
                     }
-                    MiniIconBtn(StudioIcon.TRASH, StudioColors.TextMuted) { controller.deleteItem(item.id) }
+                    TrashActionButton(enabled = !item.locked) { controller.deleteItem(item.id) }
                 }
             }
 
@@ -330,6 +337,7 @@ private fun AssetParentRow(
     name: String,
     subtitle: String,
     visible: Boolean,
+    locked: Boolean,
     expanded: Boolean,
     selected: Boolean,
     accent: Color,
@@ -337,6 +345,7 @@ private fun AssetParentRow(
     onSelect: () -> Unit,
     onToggleExpand: () -> Unit,
     onToggleVisible: () -> Unit,
+    onToggleLocked: () -> Unit,
     onAddChildSketch: () -> Unit,
     onEditAsset: (() -> Unit)?,
     onMoveUp: () -> Unit,
@@ -356,7 +365,7 @@ private fun AssetParentRow(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -368,12 +377,14 @@ private fun AssetParentRow(
                 Text(if (expanded) "▼" else "▶", color = StudioColors.TextMuted, fontSize = 8.sp)
             }
             EyeToggleButton(visible, onToggleVisible)
-            StudioVectorIcon(icon, accent, 13.dp)
+            LockToggleButton(locked, onToggleLocked)
+            StudioVectorIcon(icon, accent, 12.dp)
             Column(modifier = Modifier.weight(1f)) {
-                Text(name, color = StudioColors.TextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(name, color = StudioColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(subtitle, color = StudioColors.TextMuted, fontSize = 8.sp, maxLines = 1)
             }
-            SmallActionPill("+ Sketch", StudioColors.HamptonTerracotta, true, onClick = onAddChildSketch)
+            SmallActionPill("+ Sk", StudioColors.HamptonTerracotta, true, onClick = onAddChildSketch)
+            TrashActionButton(enabled = !locked, onClick = onDelete)
         }
         if (selected) {
             Row(
@@ -386,7 +397,6 @@ private fun AssetParentRow(
                 }
                 SmallActionPill("▲", StudioColors.TextMuted, false, onClick = onMoveUp)
                 SmallActionPill("▼", StudioColors.TextMuted, false, onClick = onMoveDown)
-                SmallActionPill("Del", StudioColors.HamptonRed, false, onClick = onDelete)
             }
         }
     }
@@ -401,12 +411,13 @@ private fun ChildSketchPlaneRow(
     onSelect: () -> Unit,
     onDoubleTapFlat: () -> Unit,
     onToggleVisible: () -> Unit,
+    onToggleLocked: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp)
+            .padding(start = 14.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(
                 when {
@@ -428,15 +439,15 @@ private fun ChildSketchPlaneRow(
                 onClick = onSelect,
                 onDoubleClick = onDoubleTapFlat,
             )
-            .padding(horizontal = 7.dp, vertical = 5.dp),
+            .padding(horizontal = 6.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         EyeToggleButton(child.visible, onToggleVisible)
-        StudioVectorIcon(StudioIcon.FLAT_PLANE, StudioColors.HamptonTerracotta, 12.dp)
+        LockToggleButton(child.locked, onToggleLocked)
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(child.name, color = StudioColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text(child.name, color = StudioColors.TextPrimary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 Text(
                     text = child.anchorJointId,
                     color = Color(0xFFC4B5FD),
@@ -448,9 +459,9 @@ private fun ChildSketchPlaneRow(
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                 )
             }
-            Text("2× tap to edit flat · ${child.planeStrokes.size} strokes", color = StudioColors.TextMuted, fontSize = 8.sp)
+            Text("2× tap flat · ${child.planeStrokes.size} strokes", color = StudioColors.TextMuted, fontSize = 7.5.sp)
         }
-        MiniIconBtn(StudioIcon.TRASH, StudioColors.TextMuted, onDelete)
+        TrashActionButton(enabled = !child.locked, onClick = onDelete)
     }
 }
 
@@ -459,30 +470,43 @@ private fun AssetPartsHierarchyList(controller: StudioController) {
     val nodes = controller.editingAssetDraft.nodes
     for (nd in nodes) {
         val isSel = controller.assetSelectedNodeId == nd.id
+        val canDelete = nd.parentId != null && !nd.locked
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = if (nd.parentId != null) 14.dp else 0.dp)
+                .padding(start = if (nd.parentId != null) 12.dp else 0.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(if (isSel) StudioColors.HamptonTerracotta.copy(alpha = 0.25f) else StudioColors.PanelElevated)
                 .border(1.dp, if (isSel) StudioColors.HamptonTerracotta else StudioColors.PanelBorder, RoundedCornerShape(8.dp))
                 .clickable { controller.selectAssetNode(nd.id) }
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = (if (nd.parentId != null) "↳ " else "") + nd.name,
-                color = StudioColors.TextPrimary,
-                fontSize = 10.sp,
-                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-            )
-            Text(
-                text = nd.shape.name,
-                color = StudioColors.TextMuted,
-                fontSize = 8.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+            EyeToggleButton(nd.visible) { controller.toggleAssetNodeVisible(nd.id) }
+            LockToggleButton(nd.locked) { controller.toggleAssetNodeLocked(nd.id) }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = (if (nd.parentId != null) "↳ " else "") + nd.name,
+                    color = if (nd.visible) StudioColors.TextPrimary else StudioColors.TextMuted,
+                    fontSize = 10.sp,
+                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = buildString {
+                        append(nd.shape.name)
+                        if (nd.locked) append(" · Locked")
+                        if (!nd.visible) append(" · Hidden")
+                    },
+                    color = if (nd.locked) StudioColors.WarningAmber else StudioColors.TextMuted,
+                    fontSize = 8.sp,
+                )
+            }
+            TrashActionButton(enabled = canDelete) {
+                controller.deleteAssetNodeById(nd.id)
+            }
         }
     }
 }
@@ -505,13 +529,35 @@ private fun EyeToggleButton(visible: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun MiniIconBtn(icon: StudioIcon, tint: Color, onClick: () -> Unit) {
+private fun LockToggleButton(locked: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(5.dp))
+            .background(if (locked) StudioColors.WarningAmber.copy(alpha = 0.28f) else StudioColors.StudioBg)
             .clickable(onClick = onClick)
             .padding(4.dp),
     ) {
-        StudioVectorIcon(icon, tint, 12.dp)
+        StudioVectorIcon(
+            icon = if (locked) StudioIcon.LOCK_CLOSED else StudioIcon.LOCK_OPEN,
+            tint = if (locked) StudioColors.WarningAmber else Color(0xFF64748B),
+            size = 12.dp,
+        )
+    }
+}
+
+@Composable
+private fun TrashActionButton(enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(if (enabled) StudioColors.HamptonRed.copy(alpha = 0.16f) else Color.Transparent)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(4.dp),
+    ) {
+        StudioVectorIcon(
+            icon = StudioIcon.TRASH,
+            tint = if (enabled) StudioColors.HamptonRed else Color(0xFF475569),
+            size = 12.dp,
+        )
     }
 }

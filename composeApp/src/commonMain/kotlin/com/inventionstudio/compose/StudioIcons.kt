@@ -41,6 +41,8 @@ enum class StudioIcon {
     BACK_ARROW,
     EYE_OPEN,
     EYE_CLOSED,
+    LOCK_OPEN,
+    LOCK_CLOSED,
     TARGET_PICK,
     FLAT_PLANE,
     RESET_SMALL,
@@ -298,6 +300,48 @@ fun StudioVectorIcon(
                     size = Size(w * 0.72f, h * 0.44f),
                     style = stroke,
                 )
+            }
+
+            StudioIcon.LOCK_CLOSED -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = p(0.22f, 0.46f),
+                    size = Size(w * 0.56f, h * 0.42f),
+                    cornerRadius = CornerRadius(3f, 3f),
+                    style = stroke,
+                )
+                drawArc(
+                    color = tint,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.31f, h * 0.16f),
+                    size = Size(w * 0.38f, h * 0.42f),
+                    style = stroke,
+                )
+                drawLine(tint, p(0.31f, 0.37f), p(0.31f, 0.46f), sw, StrokeCap.Round)
+                drawLine(tint, p(0.69f, 0.37f), p(0.69f, 0.46f), sw, StrokeCap.Round)
+                drawCircle(tint, w * 0.065f, p(0.50f, 0.67f))
+            }
+
+            StudioIcon.LOCK_OPEN -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = p(0.22f, 0.46f),
+                    size = Size(w * 0.56f, h * 0.42f),
+                    cornerRadius = CornerRadius(3f, 3f),
+                    style = stroke,
+                )
+                drawArc(
+                    color = tint,
+                    startAngle = 180f,
+                    sweepAngle = 145f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.31f, h * 0.14f),
+                    size = Size(w * 0.38f, h * 0.40f),
+                    style = stroke,
+                )
+                drawLine(tint, p(0.31f, 0.34f), p(0.31f, 0.46f), sw, StrokeCap.Round)
             }
 
             StudioIcon.TARGET_PICK -> {

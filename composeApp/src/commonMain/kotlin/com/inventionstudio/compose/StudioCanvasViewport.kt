@@ -601,8 +601,10 @@ private fun DrawScope.drawFullScreenAssetEditorScene(
     val solved = controller.solvedEditingAsset
     val selId = controller.assetSelectedNodeId
 
-    // Bone links
+    // Bone links (only when both endpoints are visible)
+    val nodesById = solved.blueprint.nodes.associateBy { it.id }
     for ((pId, cId) in solved.parentLinks) {
+        if (nodesById[pId]?.visible == false || nodesById[cId]?.visible == false) continue
         val p = solved.framesByNodeId[pId]?.position ?: continue
         val c = solved.framesByNodeId[cId]?.position ?: continue
         val seg = cam.projectClippedSegment(p, c) ?: continue
@@ -615,8 +617,9 @@ private fun DrawScope.drawFullScreenAssetEditorScene(
         )
     }
 
-    // Tapered Hampton Volumes
+    // Tapered Hampton Volumes (respecting node.visible!)
     for (node in solved.blueprint.nodes) {
+        if (!node.visible) continue
         val frame = solved.framesByNodeId[node.id] ?: continue
         val isSel = node.id == selId
         drawCustomFormPart(
@@ -625,26 +628,35 @@ private fun DrawScope.drawFullScreenAssetEditorScene(
             cam = cam,
             color = if (isSel) StudioColors.HamptonTerracotta else StudioColors.TealForm,
             strokeWidth = if (isSel) 3.4f else 2.2f,
-            alpha = 0.95f,
+            alpha = if (node.locked) 0.55f else 0.95f,
         )
     }
 
     // Joint balls (clickable to select / pull out new child joints!)
     for (node in solved.blueprint.nodes) {
+        if (!node.visible) continue
         val frame = solved.framesByNodeId[node.id] ?: continue
         val pr = cam.project(frame.position)
         if (!pr.isInFrontOfCamera) continue
         val pt = Offset(pr.normalized2D.x * PAPER_W, pr.normalized2D.y * PAPER_H)
         val isSel = node.id == selId
-        drawCircle(color = if (isSel) StudioColors.WarningAmber else StudioColors.BalancedGreen, radius = if (isSel) 13f else 9.5f, center = pt)
+        drawCircle(
+            color = when {
+                node.locked -> Color(0xFF64748B)
+                isSel -> StudioColors.WarningAmber
+                else -> StudioColors.BalancedGreen
+            },
+            radius = if (isSel) 13f else 9.5f,
+            center = pt,
+        )
         drawCircle(color = Color.White, radius = if (isSel) 13f else 9.5f, center = pt, style = Stroke(width = 2.4f))
         outJointTargets.add(CanvasGizmoHitTarget(jointId = node.id, canvasPos = pt, hitRadiusPx = 38f))
     }
 
-    // Live On-Part S-Pen Sculpt Pull Handles on selected part!
+    // Live On-Part S-Pen Sculpt Pull Handles on selected part (only when visible & unlocked!)
     val selNode = controller.selectedAssetNode()
     val selFrame = selNode?.let { solved.framesByNodeId[it.id] }
-    if (selNode != null && selFrame != null && controller.assetTool == AssetToolMode.SCULPT) {
+    if (selNode != null && selNode.visible && !selNode.locked && selFrame != null && controller.assetTool == AssetToolMode.SCULPT) {
         drawAssetPartSculptHandles(
             node = selNode,
             frame = selFrame,
@@ -724,7 +736,9 @@ private fun DrawScope.drawSceneStudioContents(
 
             is CustomFormLayerItem -> {
                 val solved = controller.solvedByFormId[item.id] ?: continue
+                val nodesById = solved.blueprint.nodes.associateBy { it.id }
                 for ((pId, cId) in solved.parentLinks) {
+                    if (nodesById[pId]?.visible == false || nodesById[cId]?.visible == false) continue
                     val p = solved.framesByNodeId[pId]?.position ?: continue
                     val c = solved.framesByNodeId[cId]?.position ?: continue
                     val seg = cam.projectClippedSegment(p, c) ?: continue
@@ -737,6 +751,7 @@ private fun DrawScope.drawSceneStudioContents(
                     )
                 }
                 for (nd in solved.blueprint.nodes) {
+                    if (!nd.visible) continue
                     val fr = solved.framesByNodeId[nd.id] ?: continue
                     drawCustomFormPart(nd, fr, cam, StudioColors.TealForm, 2.5f, item.opacity)
                 }
@@ -782,9 +797,9 @@ private fun DrawScope.drawSceneStudioContents(
         }
     }
 
-    // ---- Live On-Object Unity Move / Rotate / Scale Gizmo ----
+    // ---- Live On-Object Unity Move / Rotate / Scale Gizmo (hidden when item is locked!) ----
     val tool = controller.sceneTool
-    if (pickSketchId == null && activeItem != null && activeItem.visible &&
+    if (pickSketchId == null && activeItem != null && activeItem.visible && !activeItem.locked &&
         (tool == SceneToolMode.MOVE || tool == SceneToolMode.ROTATE || tool == SceneToolMode.SCALE)
     ) {
         when (activeItem) {

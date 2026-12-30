@@ -512,6 +512,11 @@ class StudioController(
 
     fun addPlaneStrokeUV(sketchId: String, us: FloatArray, vs: FloatArray, pressures: FloatArray) {
         if (us.isEmpty()) return
+        val sk = LayerTreeOps.findById(layerTree, sketchId) as? ChildSketchPlaneItem ?: return
+        if (sk.locked) {
+            showToast("${sk.name} is locked")
+            return
+        }
         val stroke = PlaneStrokeUV(
             id = "ps_${currentEpochMillis()}_${strokeCounter++}",
             us = us,
@@ -527,6 +532,7 @@ class StudioController(
 
     fun erasePlaneStrokeAtUV(sketchId: String, u: Float, v: Float, radiusUV: Float = 0.10f) {
         val sketch = LayerTreeOps.findById(layerTree, sketchId) as? ChildSketchPlaneItem ?: return
+        if (sketch.locked) return
         val rSq = radiusUV * radiusUV
         val remaining = sketch.planeStrokes.filterNot { st ->
             var hit = false
@@ -694,6 +700,7 @@ class StudioController(
 
     fun dragActiveItemByGizmo(deltaCanvasX: Float, deltaCanvasY: Float, canvasW: Float, canvasH: Float) {
         val act = activeItem() ?: return
+        if (act.locked) return
         val axis = activeTransformAxis
         val dxWorld = deltaCanvasX * 0.008f
         val dyWorld = -deltaCanvasY * 0.008f
@@ -969,6 +976,10 @@ class StudioController(
 
     fun updateAssetNode(nodeId: String, mutate: (CustomFormNode) -> CustomFormNode) {
         val target = editingAssetDraft.nodes.firstOrNull { it.id == nodeId } ?: return
+        if (target.locked) {
+            showToast("${target.name} is locked")
+            return
+        }
         val updatedTarget = mutate(target).coerced()
         val mirrorPartnerId = if (assetMirrorLR) {
             editingAssetDraft.nodes.firstOrNull { it.mirrorOf == nodeId || target.mirrorOf == it.id }?.id
@@ -978,7 +989,7 @@ class StudioController(
             nodes = editingAssetDraft.nodes.map { nd ->
                 when (nd.id) {
                     nodeId -> updatedTarget
-                    mirrorPartnerId -> nd.copy(
+                    mirrorPartnerId -> if (nd.locked) nd else nd.copy(
                         offsetX = -updatedTarget.offsetX,
                         offsetY = updatedTarget.offsetY,
                         offsetZ = updatedTarget.offsetZ,
@@ -999,6 +1010,30 @@ class StudioController(
         rebuildAssetEditorScene()
     }
 
+    fun toggleAssetNodeVisible(nodeId: String) {
+        val target = editingAssetDraft.nodes.firstOrNull { it.id == nodeId } ?: return
+        pushAssetUndo()
+        val nextVis = !target.visible
+        editingAssetDraft = editingAssetDraft.copy(
+            nodes = editingAssetDraft.nodes.map { nd ->
+                if (nd.id == nodeId) nd.copy(visible = nextVis) else nd
+            },
+        )
+        rebuildAssetEditorScene()
+    }
+
+    fun toggleAssetNodeLocked(nodeId: String) {
+        val target = editingAssetDraft.nodes.firstOrNull { it.id == nodeId } ?: return
+        pushAssetUndo()
+        val nextLocked = !target.locked
+        editingAssetDraft = editingAssetDraft.copy(
+            nodes = editingAssetDraft.nodes.map { nd ->
+                if (nd.id == nodeId) nd.copy(locked = nextLocked) else nd
+            },
+        )
+        showToast(if (nextLocked) "Locked ${target.name}" else "Unlocked ${target.name}")
+    }
+
     fun sculptSelectedAssetNode(handle: SculptHandleKind, deltaCanvasX: Float, deltaCanvasY: Float) {
         val id = assetSelectedNodeId ?: return
         updateAssetNode(id) { nd ->
@@ -1012,8 +1047,12 @@ class StudioController(
         }
     }
 
-    fun deleteSelectedAssetNode() {
-        val sel = selectedAssetNode() ?: return
+    fun deleteAssetNodeById(nodeId: String) {
+        val sel = editingAssetDraft.nodes.firstOrNull { it.id == nodeId } ?: return
+        if (sel.locked) {
+            showToast("${sel.name} is locked")
+            return
+        }
         if (sel.parentId == null) {
             showToast("Cannot delete Root joint")
             return
@@ -1021,7 +1060,9 @@ class StudioController(
         pushAssetUndo()
         val toRemove = mutableSetOf(sel.id)
         if (assetMirrorLR) {
-            editingAssetDraft.nodes.firstOrNull { it.mirrorOf == sel.id || sel.mirrorOf == it.id }?.let { toRemove.add(it.id) }
+            editingAssetDraft.nodes
+                .firstOrNull { (it.mirrorOf == sel.id || sel.mirrorOf == it.id) && !it.locked }
+                ?.let { toRemove.add(it.id) }
         }
         // Cascade delete children
         var changed = true
@@ -1036,8 +1077,15 @@ class StudioController(
         }
         val remaining = editingAssetDraft.nodes.filterNot { it.id in toRemove }
         editingAssetDraft = editingAssetDraft.copy(nodes = remaining)
-        assetSelectedNodeId = remaining.firstOrNull()?.id
+        if (assetSelectedNodeId in toRemove) {
+            assetSelectedNodeId = remaining.firstOrNull()?.id
+        }
         rebuildAssetEditorScene()
+        showToast("Deleted ${sel.name}")
+    }
+
+    fun deleteSelectedAssetNode() {
+        assetSelectedNodeId?.let { deleteAssetNodeById(it) }
     }
 
     // ---- Layer Tree Operations ----
@@ -1062,6 +1110,22 @@ class StudioController(
                 }
             },
         )
+    }
+
+    fun toggleItemLocked(id: String) {
+        val target = LayerTreeOps.findById(layerTree, id) ?: return
+        val nextLocked = !target.locked
+        commitTreeChange(
+            LayerTreeOps.updateById(layerTree, id) { item ->
+                when (item) {
+                    is Character3DLayerItem -> item.copy(locked = nextLocked)
+                    is CustomFormLayerItem -> item.copy(locked = nextLocked)
+                    is ChildSketchPlaneItem -> item.copy(locked = nextLocked)
+                    is SketchLayerItem -> item.copy(locked = nextLocked)
+                }
+            },
+        )
+        showToast(if (nextLocked) "Locked ${target.name}" else "Unlocked ${target.name}")
     }
 
     fun toggleAssetExpanded(id: String) {
@@ -1093,12 +1157,18 @@ class StudioController(
     }
 
     fun deleteItem(id: String) {
+        val target = LayerTreeOps.findById(layerTree, id)
+        if (target?.locked == true) {
+            showToast("${target.name} is locked")
+            return
+        }
         val next = LayerTreeOps.deleteById(layerTree, id)
         if (next == layerTree) return
         commitTreeChange(next)
         if (LayerTreeOps.findById(layerTree, activeItemId) == null) {
             activeItemId = layerTree.firstOrNull()?.id
         }
+        if (target != null) showToast("Deleted ${target.name}")
     }
 
     fun setCharacterLayerBlueprint(charLayerId: String, blueprint: CharacterBlueprint) {
@@ -1135,6 +1205,10 @@ class StudioController(
     fun addCompletedStroke(buffer: MutableStrokeBuffer) {
         if (buffer.size <= 0 || sceneTool != SceneToolMode.PEN) return
         val target = targetSketchLayer() ?: return
+        if (target.locked) {
+            showToast("${target.name} is locked")
+            return
+        }
         val strokeId = "s_${currentEpochMillis()}_${strokeCounter++}"
         val raw = buffer.toVectorStroke(
             id = strokeId,
@@ -1166,7 +1240,7 @@ class StudioController(
 
     fun eraseAt(x: Float, y: Float, radiusPx: Float = BrushPreset.ERASER.baseWidthPx * 0.7f) {
         val target = targetSketchLayer() ?: return
-        if (target.strokes.isEmpty()) return
+        if (target.locked || target.strokes.isEmpty()) return
         val pivotX = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH * 0.5f
         val pivotY = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT * 0.5f
         val (lx, ly) = target.transform.canvasToLocal(x, y, pivotX, pivotY)
@@ -1187,6 +1261,7 @@ class StudioController(
     fun dragSelectedJoint(normalized2D: Vec2, viewportAspect: Float) {
         val joint = selectedJoint ?: return
         val charLayer = targetCharacterLayer() ?: return
+        if (charLayer.locked) return
         this.viewportAspect = viewportAspect
         val bp = blueprintForId(charLayer.blueprintId)
         val viewPose = charLayer.pose.copy(camera = viewCamera, lockedDrawingCamera = null)

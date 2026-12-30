@@ -113,6 +113,7 @@ sealed interface StudioLayerItem {
     val id: String
     val name: String
     val visible: Boolean
+    val locked: Boolean
     val opacity: Float
 }
 
@@ -121,6 +122,7 @@ data class ChildSketchPlaneItem(
     override val id: String,
     override val name: String,
     override val visible: Boolean = true,
+    override val locked: Boolean = false,
     override val opacity: Float = 0.95f,
     val parentAssetId: String,
     val anchorJointId: String = JointId.CRANIUM.name,
@@ -135,6 +137,7 @@ data class SketchLayerItem(
     override val id: String,
     override val name: String,
     override val visible: Boolean = true,
+    override val locked: Boolean = false,
     override val opacity: Float = 1.0f,
     val strokes: List<VectorStroke> = emptyList(),
     val transform: LayerTransform = LayerTransform(),
@@ -145,6 +148,7 @@ data class Character3DLayerItem(
     override val id: String,
     override val name: String,
     override val visible: Boolean = true,
+    override val locked: Boolean = false,
     override val opacity: Float = 0.78f,
     val blueprintId: String = CharacterPresets.Natural75.id,
     val pose: PoseRig3D = frontFacingNeutralPose(CharacterPresets.Natural75),
@@ -159,6 +163,7 @@ data class CustomFormLayerItem(
     override val id: String,
     override val name: String,
     override val visible: Boolean = true,
+    override val locked: Boolean = false,
     override val opacity: Float = 0.88f,
     val blueprint: CustomFormBlueprint,
     val rootPosition: Vec3 = Vec3(2.2f, 2.2f, 0f),
