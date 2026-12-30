@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -227,6 +228,7 @@ fun RightStudioDock(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SceneLayersHierarchyList(controller: StudioController) {
+    val parentAssets = controller.layerTree.filter { it is Character3DLayerItem || it is CustomFormLayerItem }
     val reversed = controller.layerTree.asReversed()
     for (item in reversed) {
         val isSel = controller.activeItemId == item.id
@@ -246,6 +248,7 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                     onToggleExpand = { controller.toggleAssetExpanded(item.id) },
                     onToggleVisible = { controller.toggleItemVisibility(item.id) },
                     onToggleLocked = { controller.toggleItemLocked(item.id) },
+                    onToggleLockAll = { controller.lockAssetSubtree(item.id, lockChildrenToo = true) },
                     onAddChildSketch = { controller.addChildSketchToAsset(item.id) },
                     onEditAsset = null,
                     onMoveUp = { controller.moveItemUp(item.id) },
@@ -256,12 +259,15 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                     for (child in item.children.asReversed()) {
                         ChildSketchPlaneRow(
                             child = child,
+                            parentAssets = parentAssets,
                             selected = controller.activeItemId == child.id,
                             flatEditing = controller.editingFlatSketchId == child.id,
                             onSelect = { controller.selectLayerItem(child.id) },
                             onDoubleTapFlat = { controller.enterSketchFlatEdit(child.id) },
                             onToggleVisible = { controller.toggleItemVisibility(child.id) },
                             onToggleLocked = { controller.toggleItemLocked(child.id) },
+                            onMoveToParent = { newPid -> controller.reparentChildSketchToAsset(child.id, newPid) },
+                            onDetach = { controller.detachChildSketchToTopLevel(child.id) },
                             onDelete = { controller.deleteItem(child.id) },
                         )
                     }
@@ -282,6 +288,7 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                     onToggleExpand = { controller.toggleAssetExpanded(item.id) },
                     onToggleVisible = { controller.toggleItemVisibility(item.id) },
                     onToggleLocked = { controller.toggleItemLocked(item.id) },
+                    onToggleLockAll = { controller.lockAssetSubtree(item.id, lockChildrenToo = true) },
                     onAddChildSketch = { controller.addChildSketchToAsset(item.id) },
                     onEditAsset = { controller.openAssetInFullScreenEditor(item.blueprint, targetLayerId = item.id) },
                     onMoveUp = { controller.moveItemUp(item.id) },
@@ -292,12 +299,15 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                     for (child in item.children.asReversed()) {
                         ChildSketchPlaneRow(
                             child = child,
+                            parentAssets = parentAssets,
                             selected = controller.activeItemId == child.id,
                             flatEditing = controller.editingFlatSketchId == child.id,
                             onSelect = { controller.selectLayerItem(child.id) },
                             onDoubleTapFlat = { controller.enterSketchFlatEdit(child.id) },
                             onToggleVisible = { controller.toggleItemVisibility(child.id) },
                             onToggleLocked = { controller.toggleItemLocked(child.id) },
+                            onMoveToParent = { newPid -> controller.reparentChildSketchToAsset(child.id, newPid) },
+                            onDetach = { controller.detachChildSketchToTopLevel(child.id) },
                             onDelete = { controller.deleteItem(child.id) },
                         )
                     }
@@ -305,7 +315,7 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
             }
 
             is SketchLayerItem -> {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(9.dp))
@@ -313,17 +323,36 @@ private fun SceneLayersHierarchyList(controller: StudioController) {
                         .border(1.dp, if (isSel) StudioColors.ColEraseBlue else StudioColors.PanelBorder, RoundedCornerShape(9.dp))
                         .clickable { controller.selectLayerItem(item.id) }
                         .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    EyeToggleButton(item.visible) { controller.toggleItemVisibility(item.id) }
-                    LockToggleButton(item.locked) { controller.toggleItemLocked(item.id) }
-                    StudioVectorIcon(StudioIcon.PEN, StudioColors.ColEraseBlue, 12.dp)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(item.name, color = StudioColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("2D Sketch · ${item.strokes.size} strokes", color = StudioColors.TextMuted, fontSize = 8.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        EyeToggleButton(item.visible) { controller.toggleItemVisibility(item.id) }
+                        LockToggleButton(item.locked) { controller.toggleItemLocked(item.id) }
+                        StudioVectorIcon(StudioIcon.PEN, StudioColors.ColEraseBlue, 12.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.name, color = StudioColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("2D Sketch · ${item.strokes.size} strokes", color = StudioColors.TextMuted, fontSize = 8.sp)
+                        }
+                        TrashActionButton(enabled = !item.locked) { controller.deleteItem(item.id) }
                     }
-                    TrashActionButton(enabled = !item.locked) { controller.deleteItem(item.id) }
+                    if (isSel && parentAssets.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Child of:", color = StudioColors.TextMuted, fontSize = 8.sp)
+                            parentAssets.forEach { pa ->
+                                SmallActionPill("↳ ${pa.name}", StudioColors.HamptonTerracotta, false) {
+                                    controller.reparentStandaloneSketchAsChild(item.id, pa.id)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -346,6 +375,7 @@ private fun AssetParentRow(
     onToggleExpand: () -> Unit,
     onToggleVisible: () -> Unit,
     onToggleLocked: () -> Unit,
+    onToggleLockAll: () -> Unit,
     onAddChildSketch: () -> Unit,
     onEditAsset: (() -> Unit)?,
     onMoveUp: () -> Unit,
@@ -395,6 +425,7 @@ private fun AssetParentRow(
                 if (onEditAsset != null) {
                     SmallActionPill("Edit Form", StudioColors.WarningAmber, true, onClick = onEditAsset)
                 }
+                SmallActionPill(if (locked) "Unlock All" else "Lock All", StudioColors.WarningAmber, locked, onClick = onToggleLockAll)
                 SmallActionPill("▲", StudioColors.TextMuted, false, onClick = onMoveUp)
                 SmallActionPill("▼", StudioColors.TextMuted, false, onClick = onMoveDown)
             }
@@ -406,15 +437,18 @@ private fun AssetParentRow(
 @Composable
 private fun ChildSketchPlaneRow(
     child: ChildSketchPlaneItem,
+    parentAssets: List<StudioLayerItem>,
     selected: Boolean,
     flatEditing: Boolean,
     onSelect: () -> Unit,
     onDoubleTapFlat: () -> Unit,
     onToggleVisible: () -> Unit,
     onToggleLocked: () -> Unit,
+    onMoveToParent: (String) -> Unit,
+    onDetach: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 14.dp)
@@ -440,72 +474,112 @@ private fun ChildSketchPlaneRow(
                 onDoubleClick = onDoubleTapFlat,
             )
             .padding(horizontal = 6.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        EyeToggleButton(child.visible, onToggleVisible)
-        LockToggleButton(child.locked, onToggleLocked)
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(child.name, color = StudioColors.TextPrimary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                Text(
-                    text = child.anchorJointId,
-                    color = Color(0xFFC4B5FD),
-                    fontSize = 7.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(StudioColors.HamptonViolet.copy(alpha = 0.28f))
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            EyeToggleButton(child.visible, onToggleVisible)
+            LockToggleButton(child.locked, onToggleLocked)
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(child.name, color = StudioColors.TextPrimary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Text(
+                        text = child.anchorJointId,
+                        color = Color(0xFFC4B5FD),
+                        fontSize = 7.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(StudioColors.HamptonViolet.copy(alpha = 0.28f))
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                }
+                Text("2× tap flat · ${child.planeStrokes.size} strokes", color = StudioColors.TextMuted, fontSize = 7.5.sp)
             }
-            Text("2× tap flat · ${child.planeStrokes.size} strokes", color = StudioColors.TextMuted, fontSize = 7.5.sp)
+            TrashActionButton(enabled = !child.locked, onClick = onDelete)
         }
-        TrashActionButton(enabled = !child.locked, onClick = onDelete)
+        if (selected) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SmallActionPill("← Top", StudioColors.ColEraseBlue, false, onClick = onDetach)
+                parentAssets.filter { it.id != child.parentAssetId }.forEach { other ->
+                    SmallActionPill("↳ ${other.name}", StudioColors.HamptonViolet, false) {
+                        onMoveToParent(other.id)
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun AssetPartsHierarchyList(controller: StudioController) {
-    val nodes = controller.editingAssetDraft.nodes
-    for (nd in nodes) {
+    val ordered = controller.orderedAssetNodesWithDepth()
+    for ((nd, depth) in ordered) {
         val isSel = controller.assetSelectedNodeId == nd.id
         val canDelete = nd.parentId != null && !nd.locked
-        Row(
+        val indentDp = (depth.coerceAtMost(5) * 11).dp
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = if (nd.parentId != null) 12.dp else 0.dp)
+                .padding(start = indentDp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(if (isSel) StudioColors.HamptonTerracotta.copy(alpha = 0.25f) else StudioColors.PanelElevated)
                 .border(1.dp, if (isSel) StudioColors.HamptonTerracotta else StudioColors.PanelBorder, RoundedCornerShape(8.dp))
                 .clickable { controller.selectAssetNode(nd.id) }
                 .padding(horizontal = 6.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            EyeToggleButton(nd.visible) { controller.toggleAssetNodeVisible(nd.id) }
-            LockToggleButton(nd.locked) { controller.toggleAssetNodeLocked(nd.id) }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = (if (nd.parentId != null) "↳ " else "") + nd.name,
-                    color = if (nd.visible) StudioColors.TextPrimary else StudioColors.TextMuted,
-                    fontSize = 10.sp,
-                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = buildString {
-                        append(nd.shape.name)
-                        if (nd.locked) append(" · Locked")
-                        if (!nd.visible) append(" · Hidden")
-                    },
-                    color = if (nd.locked) StudioColors.WarningAmber else StudioColors.TextMuted,
-                    fontSize = 8.sp,
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                EyeToggleButton(nd.visible) { controller.toggleAssetNodeVisible(nd.id) }
+                LockToggleButton(nd.locked) { controller.toggleAssetNodeLocked(nd.id) }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = (if (depth > 0) "↳ " else "") + nd.name,
+                        color = if (nd.visible) StudioColors.TextPrimary else StudioColors.TextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = buildString {
+                            append(nd.shape.name)
+                            if (nd.locked) append(" · Locked")
+                            if (!nd.visible) append(" · Hidden")
+                        },
+                        color = if (nd.locked) StudioColors.WarningAmber else StudioColors.TextMuted,
+                        fontSize = 8.sp,
+                    )
+                }
+                TrashActionButton(enabled = canDelete) {
+                    controller.deleteAssetNodeById(nd.id)
+                }
             }
-            TrashActionButton(enabled = canDelete) {
-                controller.deleteAssetNodeById(nd.id)
+            if (isSel) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (nd.parentId != null) {
+                        SmallActionPill("→ Child", StudioColors.HamptonViolet, false) { controller.indentAssetNode(nd.id) }
+                        SmallActionPill("← Up", StudioColors.ColEraseBlue, false) { controller.unindentAssetNode(nd.id) }
+                    }
+                    SmallActionPill(if (nd.locked) "Unlock Tree" else "Lock Tree", StudioColors.WarningAmber, nd.locked) {
+                        controller.toggleAssetSubtreeLocked(nd.id)
+                    }
+                }
             }
         }
     }

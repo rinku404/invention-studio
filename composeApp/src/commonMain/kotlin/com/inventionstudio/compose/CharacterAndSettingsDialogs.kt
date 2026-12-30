@@ -547,14 +547,15 @@ fun SettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "Passive Wacom EMR S-Pen Side-Button Controls",
+                    text = "Gestures, Pie Menu & S-Pen Controls",
                     color = StudioColors.TextPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                 )
-                Text("• 1 Tap = Toggle Eraser / Previous Brush", color = Color(0xFFCBD5E1), fontSize = 11.sp)
-                Text("• 2 Fast Taps = Undo Last Stroke", color = Color(0xFFCBD5E1), fontSize = 11.sp)
-                Text("• Long Press = Toggle AI Redline & Rig Overlay", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                Text("• 1-Finger Double-Tap = Floating Radial Pie Menu", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                Text("• 2-Finger Tap = Undo · 3-Finger Tap = Redo · 4-Finger Tap = Zen Fullscreen", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                Text("• Hold Left Rail Tool = Spring-Loaded Clutch (snaps back on release!)", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                Text("• S-Pen Button: 1 Tap = Eraser · 2 Fast Taps = Undo · Long Press = Toggle 3D", color = Color(0xFFCBD5E1), fontSize = 11.sp)
 
                 Spacer(Modifier.height(4.dp))
                 Box(

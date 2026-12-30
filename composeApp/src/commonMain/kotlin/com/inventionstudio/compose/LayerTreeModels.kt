@@ -152,6 +152,7 @@ data class Character3DLayerItem(
     override val opacity: Float = 0.78f,
     val blueprintId: String = CharacterPresets.Natural75.id,
     val pose: PoseRig3D = frontFacingNeutralPose(CharacterPresets.Natural75),
+    val lockedJoints: Set<JointId> = emptySet(),
     val showBaseForms: Boolean = true,
     val scale: Float = 1.0f,
     val expanded: Boolean = true,

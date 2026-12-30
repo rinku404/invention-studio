@@ -99,6 +99,8 @@ fun StudioCanvasViewport(
 
     var liveTick by remember { mutableIntStateOf(0) }
     var eraserCursorCanvas by remember { mutableStateOf<Offset?>(null) }
+    var lastSingleFingerTapMs by remember { mutableStateOf(0L) }
+    var lastSingleFingerTapPos by remember { mutableStateOf(Offset.Zero) }
 
     val fitScale = remember(viewportSize) {
         val w = viewportSize.width.toFloat().coerceAtLeast(100f)
@@ -154,10 +156,34 @@ fun StudioCanvasViewport(
                         var prevCentroid: Offset? = null
                         var prevSpan: Float? = null
 
+                        // Multi-finger quick-tap & 1-finger double-tap detector (zero conflict with drags!)
+                        var touchOnlyGesture = true
+                        var maxTouchFingers = 0
+                        var gestureStartMs = 0L
+                        var maxTouchDriftPx = 0f
+                        val touchStartPositions = HashMap<Long, Offset>(6)
+                        var lastSingleTouchPos = Offset.Zero
+
                         while (true) {
                             val event = awaitPointerEvent()
                             val changes = event.changes
                             val pressed = changes.filter { it.pressed }
+
+                            if (gestureStartMs == 0L && pressed.isNotEmpty()) {
+                                gestureStartMs = pressed.first().uptimeMillis
+                            }
+                            for (p in pressed) {
+                                if (p.type != PointerType.Touch) {
+                                    touchOnlyGesture = false
+                                } else {
+                                    val startP = touchStartPositions.getOrPut(p.id.value) { p.position }
+                                    val drift = hypot(p.position.x - startP.x, p.position.y - startP.y)
+                                    if (drift > maxTouchDriftPx) maxTouchDriftPx = drift
+                                    lastSingleTouchPos = p.position
+                                }
+                            }
+                            val touchCount = pressed.count { it.type == PointerType.Touch }
+                            if (touchCount > maxTouchFingers) maxTouchFingers = touchCount
 
                             // Mouse wheel always zooms the single clean view!
                             if (event.type == PointerEventType.Scroll) {
@@ -223,6 +249,32 @@ fun StudioCanvasViewport(
                                     livePlaneUs.clear(); livePlaneVs.clear(); livePlanePs.clear()
                                     liveTick++
                                 }
+
+                                // Fire clean multi-finger quick taps & 1-finger double-tap Radial Pie Menu!
+                                val endMs = changes.firstOrNull()?.uptimeMillis ?: gestureStartMs
+                                val durationMs = endMs - gestureStartMs
+                                if (touchOnlyGesture && maxTouchFingers >= 1 && durationMs in 0L..320L && maxTouchDriftPx < 22f) {
+                                    when (maxTouchFingers) {
+                                        2 -> controller.undo()
+                                        3 -> controller.redo()
+                                        4, 5 -> controller.toggleZenFullscreen()
+                                        1 -> {
+                                            val dt = endMs - lastSingleFingerTapMs
+                                            val dist = hypot(
+                                                lastSingleTouchPos.x - lastSingleFingerTapPos.x,
+                                                lastSingleTouchPos.y - lastSingleFingerTapPos.y,
+                                            )
+                                            if (dt in 1L..320L && dist < 64f) {
+                                                lastSingleFingerTapMs = 0L
+                                                controller.openPieMenuAt(lastSingleTouchPos)
+                                            } else {
+                                                lastSingleFingerTapMs = endMs
+                                                lastSingleFingerTapPos = lastSingleTouchPos
+                                            }
+                                        }
+                                    }
+                                }
+
                                 eraserCursorCanvas = null
                                 break
                             }
@@ -701,7 +753,13 @@ private fun DrawScope.drawSceneStudioContents(
                         scale(scaleX = item.scale, scaleY = item.scale, pivot = pivot)
                     }
                 }) {
-                    drawWireframeRig(scene, alpha, if (isAdjustTarget) controller.selectedJoint else null, isAdjustTarget)
+                    drawWireframeRig(
+                        scene = scene,
+                        alpha = alpha,
+                        selectedJoint = if (isAdjustTarget) controller.selectedJoint else null,
+                        lockedJoints = item.lockedJoints,
+                        showHandles = isAdjustTarget,
+                    )
                     if (item.showBaseForms) drawBaseForms(scene, alpha * 0.85f)
                     if (isAdjustTarget && controller.selectedJoint != null) {
                         val h = scene.jointHandles.firstOrNull { it.jointId == controller.selectedJoint }
@@ -1125,7 +1183,13 @@ private fun DrawScope.drawInfiniteFloorGrid(cam: OrbitCamera, floorY: Float = 0f
     }
 }
 
-private fun DrawScope.drawWireframeRig(scene: ProjectedRigScene, alpha: Float, selectedJoint: JointId?, showHandles: Boolean) {
+private fun DrawScope.drawWireframeRig(
+    scene: ProjectedRigScene,
+    alpha: Float,
+    selectedJoint: JointId?,
+    lockedJoints: Set<JointId>,
+    showHandles: Boolean,
+) {
     for (bone in scene.bones) {
         val avgDepth = ((bone.depthStart + bone.depthEnd) * 0.5f).coerceIn(3f, 25f)
         val depthMod = (11.5f / avgDepth).coerceIn(0.6f, 1.8f)
@@ -1142,9 +1206,26 @@ private fun DrawScope.drawWireframeRig(scene: ProjectedRigScene, alpha: Float, s
     if (showHandles) {
         for (h in scene.jointHandles) {
             val isSel = h.jointId == selectedJoint
+            val isLocked = h.jointId in lockedJoints
             val pt = Offset(h.pos.x * PAPER_W, h.pos.y * PAPER_H)
-            drawCircle(color = if (isSel) StudioColors.HamptonRed else StudioColors.ColEraseBlue, radius = if (isSel) 13f else 8.5f, center = pt)
-            drawCircle(color = Color.White, radius = if (isSel) 13f else 8.5f, center = pt, style = Stroke(width = 2.4f))
+            drawCircle(
+                color = when {
+                    isLocked -> StudioColors.WarningAmber
+                    isSel -> StudioColors.HamptonRed
+                    else -> StudioColors.ColEraseBlue
+                },
+                radius = if (isSel || isLocked) 13f else 8.5f,
+                center = pt,
+            )
+            drawCircle(color = Color.White, radius = if (isSel || isLocked) 13f else 8.5f, center = pt, style = Stroke(width = 2.4f))
+            if (isLocked) {
+                drawCircle(
+                    color = StudioColors.WarningAmber,
+                    radius = 20f,
+                    center = pt,
+                    style = Stroke(width = 2.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))),
+                )
+            }
         }
     }
 }

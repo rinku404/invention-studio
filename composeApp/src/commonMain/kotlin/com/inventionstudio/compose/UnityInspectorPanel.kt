@@ -200,17 +200,30 @@ private fun SceneStudioInspectorBody(
                         modifier = Modifier.fillMaxWidth())
                 }
 
-                // Selected Joint Angles when Adjust mode is active
+                // Selected Joint Angles + Joint Lock Toggle when Adjust mode is active
                 val selJoint = controller.selectedJoint
                 if (selJoint != null) {
                     val jr = item.pose.rotationFor(selJoint)
+                    val isJointLocked = selJoint in item.lockedJoints
                     InspectorTransformGroup(
                         icon = StudioIcon.ADJUST,
-                        label = "Joint: ${selJoint.name}",
-                        accent = StudioColors.HamptonViolet,
+                        label = "Joint: ${selJoint.name}" + if (isJointLocked) " (LOCKED)" else "",
+                        accent = if (isJointLocked) StudioColors.WarningAmber else StudioColors.HamptonViolet,
                         active = true,
                         onClickHeader = {},
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            SmallActionPill(
+                                text = if (isJointLocked) "Unlock Joint" else "Lock Joint",
+                                accent = StudioColors.WarningAmber,
+                                active = isJointLocked,
+                                modifier = Modifier.weight(1f),
+                                onClick = { controller.toggleCharacterJointLocked(item.id, selJoint) },
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             UnityAxisField("X", GizmoColors.AxisX, jr.pitchDeg, 0.7f, -160f..160f, 0, false, {},
                                 { controller.setSelectedCharacterJointRotation(item.id, selJoint, jr.copy(pitchDeg = it)) }, Modifier.weight(1f))
@@ -218,6 +231,20 @@ private fun SceneStudioInspectorBody(
                                 { controller.setSelectedCharacterJointRotation(item.id, selJoint, jr.copy(yawDeg = it)) }, Modifier.weight(1f))
                             UnityAxisField("Z", GizmoColors.AxisZ, jr.rollDeg, 0.7f, -160f..160f, 0, false, {},
                                 { controller.setSelectedCharacterJointRotation(item.id, selJoint, jr.copy(rollDeg = it)) }, Modifier.weight(1f))
+                        }
+                    }
+                }
+                if (item.lockedJoints.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Locked:", color = StudioColors.WarningAmber, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+                        item.lockedJoints.forEach { lj ->
+                            SmallActionPill("${lj.name} ×", StudioColors.WarningAmber, true) {
+                                controller.toggleCharacterJointLocked(item.id, lj)
+                            }
                         }
                     }
                 }
@@ -508,9 +535,54 @@ private fun AssetEditorInspectorBody(controller: StudioController) {
                 { controller.updateAssetNode(selNode.id) { n -> n.copy(rotZDeg = it) } }, Modifier.weight(1f))
         }
 
+        // Hierarchy & Parent Controls (Reparenting + Lock Parent/Subtree!)
         if (selNode.parentId != null) {
+            Text("Parent & Hierarchy", color = StudioColors.TextMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                SmallActionPill("→ Child", StudioColors.HamptonViolet, false, Modifier.weight(1f)) {
+                    controller.indentAssetNode(selNode.id)
+                }
+                SmallActionPill("← Up", StudioColors.ColEraseBlue, false, Modifier.weight(1f)) {
+                    controller.unindentAssetNode(selNode.id)
+                }
+                SmallActionPill(
+                    text = if (selNode.locked) "Unlock Tree" else "Lock Tree",
+                    accent = StudioColors.WarningAmber,
+                    active = selNode.locked,
+                    modifier = Modifier.weight(1.2f),
+                ) {
+                    controller.toggleAssetSubtreeLocked(selNode.id)
+                }
+            }
+            val candidates = controller.validAssetParentCandidates(selNode.id)
+            if (candidates.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Parent:", color = StudioColors.TextMuted, fontSize = 8.5.sp)
+                    candidates.forEach { cand ->
+                        SmallActionPill(
+                            text = cand.name,
+                            accent = StudioColors.HamptonViolet,
+                            active = selNode.parentId == cand.id,
+                            onClick = { controller.reparentAssetNode(selNode.id, cand.id) },
+                        )
+                    }
+                }
+            }
             SmallActionPill("Delete Part", StudioColors.HamptonRed, false, Modifier.fillMaxWidth()) {
                 controller.deleteSelectedAssetNode()
+            }
+        } else {
+            SmallActionPill(
+                text = if (selNode.locked) "Unlock Root & All Children" else "Lock Root & All Children",
+                accent = StudioColors.WarningAmber,
+                active = selNode.locked,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                controller.toggleAssetSubtreeLocked(selNode.id)
             }
         }
     }

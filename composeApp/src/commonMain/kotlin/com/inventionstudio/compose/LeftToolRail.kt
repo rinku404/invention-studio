@@ -3,6 +3,9 @@ package com.inventionstudio.compose
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,14 +23,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun LeftToolRail(
@@ -55,7 +62,7 @@ fun LeftToolRail(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (controller.screenMode == EditorScreenMode.ASSET_EDITOR) {
-            // FULL-SCREEN ASSET EDITOR RAIL (exact same shell as Scene Studio!)
+            // FULL-SCREEN ASSET EDITOR RAIL (Spring-Loaded Left-Thumb Hold supported!)
             RailIconButton(
                 icon = StudioIcon.SCULPT,
                 label = "Sculpt",
@@ -63,6 +70,8 @@ fun LeftToolRail(
                 selected = controller.assetTool == AssetToolMode.SCULPT,
                 accent = StudioColors.WarningAmber,
                 onClick = { controller.toggleAssetTool(AssetToolMode.SCULPT) },
+                onHoldStart = { controller.beginAssetToolClutch(AssetToolMode.SCULPT) },
+                onHoldEnd = { controller.endAssetToolClutch() },
             )
             RailIconButton(
                 icon = StudioIcon.PULL_JOINT,
@@ -71,6 +80,8 @@ fun LeftToolRail(
                 selected = controller.assetTool == AssetToolMode.PULL_JOINT,
                 accent = StudioColors.BalancedGreen,
                 onClick = { controller.toggleAssetTool(AssetToolMode.PULL_JOINT) },
+                onHoldStart = { controller.beginAssetToolClutch(AssetToolMode.PULL_JOINT) },
+                onHoldEnd = { controller.endAssetToolClutch() },
             )
             RailIconButton(
                 icon = StudioIcon.MOVE,
@@ -79,6 +90,8 @@ fun LeftToolRail(
                 selected = controller.assetTool == AssetToolMode.MOVE,
                 accent = GizmoColors.AxisX,
                 onClick = { controller.toggleAssetTool(AssetToolMode.MOVE) },
+                onHoldStart = { controller.beginAssetToolClutch(AssetToolMode.MOVE) },
+                onHoldEnd = { controller.endAssetToolClutch() },
             )
             RailIconButton(
                 icon = StudioIcon.ROTATE,
@@ -87,6 +100,8 @@ fun LeftToolRail(
                 selected = controller.assetTool == AssetToolMode.ROTATE,
                 accent = GizmoColors.AxisY,
                 onClick = { controller.toggleAssetTool(AssetToolMode.ROTATE) },
+                onHoldStart = { controller.beginAssetToolClutch(AssetToolMode.ROTATE) },
+                onHoldEnd = { controller.endAssetToolClutch() },
             )
             RailIconButton(
                 icon = StudioIcon.ADJUST,
@@ -95,6 +110,8 @@ fun LeftToolRail(
                 selected = controller.assetTool == AssetToolMode.BEND,
                 accent = StudioColors.HamptonViolet,
                 onClick = { controller.toggleAssetTool(AssetToolMode.BEND) },
+                onHoldStart = { controller.beginAssetToolClutch(AssetToolMode.BEND) },
+                onHoldEnd = { controller.endAssetToolClutch() },
             )
 
             RailDivider()
@@ -154,7 +171,7 @@ fun LeftToolRail(
                 onClick = { controller.exitAssetEditorWithoutSaving() },
             )
         } else {
-            // SCENE STUDIO RAIL (Icons + Labels default · Tap active tool again to deselect!)
+            // SCENE STUDIO RAIL (Tap toggles · Hold with left thumb acts as spring-loaded clutch!)
             RailIconButton(
                 icon = StudioIcon.PEN,
                 label = "Pen",
@@ -162,6 +179,8 @@ fun LeftToolRail(
                 selected = controller.sceneTool == SceneToolMode.PEN,
                 accent = StudioColors.ColEraseBlue,
                 onClick = { controller.toggleSceneTool(SceneToolMode.PEN) },
+                onHoldStart = { controller.beginSceneToolClutch(SceneToolMode.PEN) },
+                onHoldEnd = { controller.endSceneToolClutch() },
             )
             RailIconButton(
                 icon = StudioIcon.ERASER,
@@ -170,6 +189,8 @@ fun LeftToolRail(
                 selected = controller.sceneTool == SceneToolMode.ERASER,
                 accent = StudioColors.HamptonRed,
                 onClick = { controller.toggleSceneTool(SceneToolMode.ERASER) },
+                onHoldStart = { controller.beginSceneToolClutch(SceneToolMode.ERASER) },
+                onHoldEnd = { controller.endSceneToolClutch() },
             )
             RailIconButton(
                 icon = StudioIcon.ADJUST,
@@ -178,11 +199,13 @@ fun LeftToolRail(
                 selected = controller.sceneTool == SceneToolMode.ADJUST,
                 accent = StudioColors.HamptonViolet,
                 onClick = { controller.toggleSceneTool(SceneToolMode.ADJUST) },
+                onHoldStart = { controller.beginSceneToolClutch(SceneToolMode.ADJUST) },
+                onHoldEnd = { controller.endSceneToolClutch() },
             )
 
             RailDivider()
 
-            // Dedicated Unity Transform Trio (each shows its live on-object 3D gizmo!)
+            // Dedicated Unity Transform Trio (tap OR left-thumb hold clutch!)
             RailIconButton(
                 icon = StudioIcon.MOVE,
                 label = "Move",
@@ -190,6 +213,8 @@ fun LeftToolRail(
                 selected = controller.sceneTool == SceneToolMode.MOVE,
                 accent = GizmoColors.AxisX,
                 onClick = { controller.toggleSceneTool(SceneToolMode.MOVE) },
+                onHoldStart = { controller.beginSceneToolClutch(SceneToolMode.MOVE) },
+                onHoldEnd = { controller.endSceneToolClutch() },
             )
             RailIconButton(
                 icon = StudioIcon.ROTATE,
@@ -198,6 +223,8 @@ fun LeftToolRail(
                 selected = controller.sceneTool == SceneToolMode.ROTATE,
                 accent = GizmoColors.AxisY,
                 onClick = { controller.toggleSceneTool(SceneToolMode.ROTATE) },
+                onHoldStart = { controller.beginSceneToolClutch(SceneToolMode.ROTATE) },
+                onHoldEnd = { controller.endSceneToolClutch() },
             )
             RailIconButton(
                 icon = StudioIcon.SCALE,
@@ -206,6 +233,8 @@ fun LeftToolRail(
                 selected = controller.sceneTool == SceneToolMode.SCALE,
                 accent = GizmoColors.AxisZ,
                 onClick = { controller.toggleSceneTool(SceneToolMode.SCALE) },
+                onHoldStart = { controller.beginSceneToolClutch(SceneToolMode.SCALE) },
+                onHoldEnd = { controller.endSceneToolClutch() },
             )
 
             RailDivider()
@@ -283,7 +312,33 @@ private fun RailIconButton(
     accent: Color,
     showBadgeDot: Boolean = false,
     onClick: () -> Unit,
+    onHoldStart: (() -> Unit)? = null,
+    onHoldEnd: (() -> Unit)? = null,
 ) {
+    val scope = rememberCoroutineScope()
+    val interactionModifier = if (onHoldStart != null && onHoldEnd != null) {
+        Modifier.pointerInput(label) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                var enteredHold = false
+                val holdJob = scope.launch {
+                    delay(240L)
+                    enteredHold = true
+                    onHoldStart()
+                }
+                waitForUpOrCancellation()
+                holdJob.cancel()
+                if (enteredHold) {
+                    onHoldEnd()
+                } else {
+                    onClick()
+                }
+            }
+        }
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -294,7 +349,7 @@ private fun RailIconButton(
                 color = if (selected) accent else Color.Transparent,
                 shape = RoundedCornerShape(10.dp),
             )
-            .clickable(onClick = onClick)
+            .then(interactionModifier)
             .padding(vertical = if (showLabel) 5.dp else 7.dp, horizontal = 2.dp),
         contentAlignment = Alignment.Center,
     ) {

@@ -152,6 +152,14 @@ class StudioController(
     var rightDockExpanded by mutableStateOf(true)
     var inspectorExpanded by mutableStateOf(true)
     var layersExpanded by mutableStateOf(true)
+    var zenFullscreenMode by mutableStateOf(false)
+
+    // Floating Blender-style Radial Pie Menu state (opened by 1-finger double-tap!)
+    var pieMenuScreenPos by mutableStateOf<androidx.compose.ui.geometry.Offset?>(null)
+
+    // Spring-loaded Left Rail hold ("clutch") state
+    private var clutchSavedSceneTool: SceneToolMode? = null
+    private var clutchSavedAssetTool: AssetToolMode? = null
 
     var viewportAspect by mutableFloatStateOf(
         ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH.toFloat() / ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT.toFloat(),
@@ -192,6 +200,7 @@ class StudioController(
     private val undoStack = ArrayDeque<List<StudioLayerItem>>()
     private val redoStack = ArrayDeque<List<StudioLayerItem>>()
     private val assetUndoStack = ArrayDeque<CustomFormBlueprint>()
+    private val assetRedoStack = ArrayDeque<CustomFormBlueprint>()
     private var idCounter by mutableIntStateOf(3)
     private var strokeCounter by mutableIntStateOf(1)
     private var toastJob: Job? = null
@@ -327,6 +336,61 @@ class StudioController(
     fun toggleAssetTool(tool: AssetToolMode) {
         assetTool = if (assetTool == tool) AssetToolMode.NONE else tool
         if (assetTool == AssetToolMode.NONE) showToast("Deselected")
+    }
+
+    fun toggleZenFullscreen() {
+        zenFullscreenMode = !zenFullscreenMode
+        pieMenuScreenPos = null
+        showToast(if (zenFullscreenMode) "Zen Mode ON · 4-finger tap to restore" else "Zen Mode OFF")
+    }
+
+    fun openPieMenuAt(screenPos: androidx.compose.ui.geometry.Offset) {
+        pieMenuScreenPos = screenPos
+    }
+
+    fun dismissPieMenu() {
+        pieMenuScreenPos = null
+    }
+
+    fun beginSceneToolClutch(tool: SceneToolMode) {
+        if (clutchSavedSceneTool == null) {
+            clutchSavedSceneTool = sceneTool
+        }
+        pickingJointForSketchId = null
+        sceneTool = tool
+        activeTransformAxis = when (tool) {
+            SceneToolMode.MOVE -> TransformAxis.ALL
+            SceneToolMode.ROTATE -> TransformAxis.Y
+            SceneToolMode.SCALE -> TransformAxis.S
+            else -> null
+        }
+        showToast("Hold: ${tool.name}")
+    }
+
+    fun endSceneToolClutch() {
+        val prev = clutchSavedSceneTool ?: return
+        clutchSavedSceneTool = null
+        sceneTool = prev
+        activeTransformAxis = when (prev) {
+            SceneToolMode.MOVE -> TransformAxis.ALL
+            SceneToolMode.ROTATE -> TransformAxis.Y
+            SceneToolMode.SCALE -> TransformAxis.S
+            else -> null
+        }
+    }
+
+    fun beginAssetToolClutch(tool: AssetToolMode) {
+        if (clutchSavedAssetTool == null) {
+            clutchSavedAssetTool = assetTool
+        }
+        assetTool = tool
+        showToast("Hold: ${tool.name}")
+    }
+
+    fun endAssetToolClutch() {
+        val prev = clutchSavedAssetTool ?: return
+        clutchSavedAssetTool = null
+        assetTool = prev
     }
 
     fun deselectAll() {
@@ -658,6 +722,11 @@ class StudioController(
     }
 
     fun setSelectedCharacterJointRotation(charId: String, jointId: JointId, euler: EulerAngles) {
+        val charLayer = LayerTreeOps.findById(layerTree, charId) as? Character3DLayerItem ?: return
+        if (charLayer.locked || jointId in charLayer.lockedJoints) {
+            showToast("${jointId.name} is locked")
+            return
+        }
         val clamped = JointRomConstraints.clamp(jointId, euler)
         layerTree = LayerTreeOps.updateById(layerTree, charId) { item ->
             if (item is Character3DLayerItem) {
@@ -665,6 +734,101 @@ class StudioController(
             } else item
         }
         rebuildAll3DScenes()
+    }
+
+    fun toggleCharacterJointLocked(charId: String, jointId: JointId) {
+        val charLayer = LayerTreeOps.findById(layerTree, charId) as? Character3DLayerItem ?: return
+        val nextLocked = if (jointId in charLayer.lockedJoints) {
+            charLayer.lockedJoints - jointId
+        } else {
+            charLayer.lockedJoints + jointId
+        }
+        commitTreeChange(
+            LayerTreeOps.updateById(layerTree, charId) { item ->
+                if (item is Character3DLayerItem) item.copy(lockedJoints = nextLocked) else item
+            },
+        )
+        showToast(if (jointId in nextLocked) "Locked joint ${jointId.name}" else "Unlocked joint ${jointId.name}")
+    }
+
+    fun lockAssetSubtree(parentId: String, lockChildrenToo: Boolean) {
+        val parent = LayerTreeOps.findById(layerTree, parentId) ?: return
+        val nextLocked = !parent.locked
+        commitTreeChange(
+            LayerTreeOps.updateById(layerTree, parentId) { item ->
+                when (item) {
+                    is Character3DLayerItem -> item.copy(
+                        locked = nextLocked,
+                        children = if (lockChildrenToo) item.children.map { it.copy(locked = nextLocked) } else item.children,
+                    )
+                    is CustomFormLayerItem -> item.copy(
+                        locked = nextLocked,
+                        children = if (lockChildrenToo) item.children.map { it.copy(locked = nextLocked) } else item.children,
+                    )
+                    else -> item
+                }
+            },
+        )
+        showToast(
+            when {
+                lockChildrenToo && nextLocked -> "Locked ${parent.name} & children"
+                lockChildrenToo && !nextLocked -> "Unlocked ${parent.name} & children"
+                nextLocked -> "Locked parent ${parent.name}"
+                else -> "Unlocked parent ${parent.name}"
+            },
+        )
+    }
+
+    /** Reparents a standalone 2D Sketch as a Fusion 360 Child Sketch Plane under [targetParentId]. */
+    fun reparentStandaloneSketchAsChild(sketchId: String, targetParentId: String) {
+        val sk = LayerTreeOps.findById(layerTree, sketchId) as? SketchLayerItem ?: return
+        val parent = LayerTreeOps.findById(layerTree, targetParentId) ?: return
+        val defaultJoint = availableJointIdsForAsset(parent).firstOrNull() ?: return
+        val childPlane = ChildSketchPlaneItem(
+            id = "csketch_${idCounter++}",
+            name = sk.name,
+            visible = sk.visible,
+            locked = sk.locked,
+            opacity = sk.opacity,
+            parentAssetId = parent.id,
+            anchorJointId = defaultJoint,
+            relPos = Vec3(0f, 0f, 0.44f),
+        )
+        val withoutOld = layerTree.filterNot { it.id == sketchId }
+        val next = LayerTreeOps.addChildSketch(withoutOld, parent.id, childPlane)
+        commitTreeChange(next)
+        activeItemId = childPlane.id
+        pickingJointForSketchId = childPlane.id
+        showToast("Moved \"${sk.name}\" under ${parent.name} — tap a joint!")
+    }
+
+    /** Moves an existing Child Sketch Plane to another parent Character or Custom Form. */
+    fun reparentChildSketchToAsset(childId: String, newParentId: String) {
+        val child = LayerTreeOps.findById(layerTree, childId) as? ChildSketchPlaneItem ?: return
+        if (child.parentAssetId == newParentId) return
+        val newParent = LayerTreeOps.findById(layerTree, newParentId) ?: return
+        val defaultJoint = availableJointIdsForAsset(newParent).firstOrNull() ?: return
+        val stripped = LayerTreeOps.deleteById(layerTree, childId)
+        val moved = child.copy(parentAssetId = newParentId, anchorJointId = defaultJoint)
+        commitTreeChange(LayerTreeOps.addChildSketch(stripped, newParentId, moved))
+        activeItemId = moved.id
+        showToast("Moved \"${child.name}\" to ${newParent.name}")
+    }
+
+    /** Detaches a Child Sketch Plane back to a top-level standalone 2D Sketch layer. */
+    fun detachChildSketchToTopLevel(childId: String) {
+        val child = LayerTreeOps.findById(layerTree, childId) as? ChildSketchPlaneItem ?: return
+        val stripped = LayerTreeOps.deleteById(layerTree, childId)
+        val topSketch = SketchLayerItem(
+            id = "sketch_${idCounter++}",
+            name = child.name,
+            visible = child.visible,
+            locked = child.locked,
+            opacity = child.opacity,
+        )
+        commitTreeChange(stripped + topSketch)
+        activeItemId = topSketch.id
+        showToast("Detached \"${child.name}\" to top-level 2D Sketch")
     }
 
     fun resetActiveItemTransform() {
@@ -934,6 +1098,140 @@ class StudioController(
     fun pushAssetUndo() {
         assetUndoStack.addLast(editingAssetDraft)
         if (assetUndoStack.size > 40) assetUndoStack.removeFirst()
+        assetRedoStack.clear()
+    }
+
+    /**
+     * World-position-preserving hierarchical reparenting inside the Asset Editor!
+     * Safely rejects cycles (cannot reparent a node under itself or its own descendants).
+     */
+    fun reparentAssetNode(nodeId: String, newParentId: String) {
+        val nodes = editingAssetDraft.nodes
+        val node = nodes.firstOrNull { it.id == nodeId } ?: return
+        if (node.locked) {
+            showToast("${node.name} is locked")
+            return
+        }
+        if (node.parentId == null || node.parentId == newParentId || nodeId == newParentId) return
+        if (isAssetDescendant(newParentId, ancestorId = nodeId)) {
+            showToast("Cannot parent under own child")
+            return
+        }
+        val oldFrames = solvedEditingAsset.framesByNodeId
+        val nodeWorldPos = oldFrames[nodeId]?.position
+        val newParentFrame = oldFrames[newParentId]
+        val (nx, ny, nz) = if (nodeWorldPos != null && newParentFrame != null) {
+            val delta = nodeWorldPos - newParentFrame.position
+            Triple(
+                delta.dot(newParentFrame.right).coerceIn(-5f, 5f),
+                delta.dot(newParentFrame.up).coerceIn(-5f, 5f),
+                delta.dot(newParentFrame.forward).coerceIn(-5f, 5f),
+            )
+        } else {
+            Triple(node.offsetX, node.offsetY, node.offsetZ)
+        }
+
+        pushAssetUndo()
+        val updated = nodes.map { nd ->
+            if (nd.id == nodeId) nd.copy(parentId = newParentId, offsetX = nx, offsetY = ny, offsetZ = nz) else nd
+        }
+        // Topological sort so parents always precede children during kinematic solve!
+        editingAssetDraft = editingAssetDraft.copy(nodes = topologicalSortAssetNodes(updated))
+        rebuildAssetEditorScene()
+        showToast("${node.name} → child of $newParentId")
+    }
+
+    fun indentAssetNode(nodeId: String) {
+        val ordered = orderedAssetNodesWithDepth()
+        val idx = ordered.indexOfFirst { it.first.id == nodeId }
+        if (idx <= 0) return
+        val candidate = ordered[idx - 1].first
+        reparentAssetNode(nodeId, candidate.id)
+    }
+
+    fun unindentAssetNode(nodeId: String) {
+        val node = editingAssetDraft.nodes.firstOrNull { it.id == nodeId } ?: return
+        val parent = editingAssetDraft.nodes.firstOrNull { it.id == node.parentId } ?: return
+        val grandParentId = parent.parentId ?: return
+        reparentAssetNode(nodeId, grandParentId)
+    }
+
+    fun toggleAssetSubtreeLocked(nodeId: String) {
+        val target = editingAssetDraft.nodes.firstOrNull { it.id == nodeId } ?: return
+        pushAssetUndo()
+        val nextLocked = !target.locked
+        val subtree = mutableSetOf(nodeId)
+        var added = true
+        while (added) {
+            added = false
+            for (n in editingAssetDraft.nodes) {
+                if (n.parentId in subtree && n.id !in subtree) {
+                    subtree.add(n.id)
+                    added = true
+                }
+            }
+        }
+        editingAssetDraft = editingAssetDraft.copy(
+            nodes = editingAssetDraft.nodes.map { nd ->
+                if (nd.id in subtree) nd.copy(locked = nextLocked) else nd
+            },
+        )
+        showToast(if (nextLocked) "Locked ${target.name} & children" else "Unlocked ${target.name} & children")
+    }
+
+    fun orderedAssetNodesWithDepth(): List<Pair<CustomFormNode, Int>> {
+        val nodes = editingAssetDraft.nodes
+        val byParent = nodes.groupBy { it.parentId }
+        val result = ArrayList<Pair<CustomFormNode, Int>>(nodes.size)
+        val visited = HashSet<String>()
+        fun dfs(parentId: String?, depth: Int) {
+            for (n in byParent[parentId].orEmpty()) {
+                if (visited.add(n.id)) {
+                    result.add(n to depth)
+                    dfs(n.id, depth + 1)
+                }
+            }
+        }
+        dfs(null, 0)
+        for (n in nodes) {
+            if (visited.add(n.id)) result.add(n to 0)
+        }
+        return result
+    }
+
+    fun validAssetParentCandidates(nodeId: String): List<CustomFormNode> =
+        editingAssetDraft.nodes.filter { cand ->
+            cand.id != nodeId && !isAssetDescendant(cand.id, ancestorId = nodeId)
+        }
+
+    private fun isAssetDescendant(candidateId: String, ancestorId: String): Boolean {
+        val byId = editingAssetDraft.nodes.associateBy { it.id }
+        var cur = byId[candidateId]?.parentId
+        var guard = 0
+        while (cur != null && guard++ < 64) {
+            if (cur == ancestorId) return true
+            cur = byId[cur]?.parentId
+        }
+        return false
+    }
+
+    private fun topologicalSortAssetNodes(nodes: List<CustomFormNode>): List<CustomFormNode> {
+        val byParent = nodes.groupBy { it.parentId }
+        val out = ArrayList<CustomFormNode>(nodes.size)
+        val visited = HashSet<String>()
+        fun walk(pid: String?) {
+            for (n in byParent[pid].orEmpty()) {
+                if (visited.add(n.id)) {
+                    out.add(n)
+                    walk(n.id)
+                }
+            }
+        }
+        walk(null)
+        for (n in nodes) {
+            if (visited.add(n.id)) out.add(n)
+        }
+        return out
     }
 
     fun pullOutNewAssetChildJoint(parentId: String): String {
@@ -1261,11 +1559,12 @@ class StudioController(
     fun dragSelectedJoint(normalized2D: Vec2, viewportAspect: Float) {
         val joint = selectedJoint ?: return
         val charLayer = targetCharacterLayer() ?: return
-        if (charLayer.locked) return
+        if (charLayer.locked || joint in charLayer.lockedJoints) return
         this.viewportAspect = viewportAspect
         val bp = blueprintForId(charLayer.blueprintId)
         val viewPose = charLayer.pose.copy(camera = viewCamera, lockedDrawingCamera = null)
-        val updated = IkSolver3D.dragJointScreen(bp, viewPose, joint, normalized2D, viewportAspect)
+        val solvedPose = IkSolver3D.dragJointScreen(bp, viewPose, joint, normalized2D, viewportAspect)
+        val updated = preserveLockedCharacterJoints(charLayer, solvedPose)
         layerTree = LayerTreeOps.updateById(layerTree, charLayer.id) {
             if (it is Character3DLayerItem) it.copy(pose = updated) else it
         }
@@ -1275,14 +1574,32 @@ class StudioController(
     fun adjustSelectedJointDepth(deltaDepth: Float, viewportAspect: Float) {
         val joint = selectedJoint ?: return
         val charLayer = targetCharacterLayer() ?: return
+        if (charLayer.locked || joint in charLayer.lockedJoints) return
         this.viewportAspect = viewportAspect
         val bp = blueprintForId(charLayer.blueprintId)
         val viewPose = charLayer.pose.copy(camera = viewCamera, lockedDrawingCamera = null)
-        val updated = IkSolver3D.adjustJointDepth(bp, viewPose, joint, deltaDepth, viewportAspect)
+        val solvedPose = IkSolver3D.adjustJointDepth(bp, viewPose, joint, deltaDepth, viewportAspect)
+        val updated = preserveLockedCharacterJoints(charLayer, solvedPose)
         layerTree = LayerTreeOps.updateById(layerTree, charLayer.id) {
             if (it is Character3DLayerItem) it.copy(pose = updated) else it
         }
         rebuildAll3DScenes()
+    }
+
+    private fun preserveLockedCharacterJoints(
+        charLayer: Character3DLayerItem,
+        solvedPose: com.inventionstudio.rig3d.PoseRig3D,
+    ): com.inventionstudio.rig3d.PoseRig3D {
+        if (charLayer.lockedJoints.isEmpty()) return solvedPose
+        val merged = solvedPose.jointRotations.toMutableMap()
+        for (lockedJ in charLayer.lockedJoints) {
+            val orig = charLayer.pose.jointRotations[lockedJ]
+            if (orig != null) merged[lockedJ] = orig else merged.remove(lockedJ)
+        }
+        return solvedPose.copy(
+            rootPosition = if (JointId.PELVIS_ROOT in charLayer.lockedJoints) charLayer.pose.rootPosition else solvedPose.rootPosition,
+            jointRotations = merged,
+        )
     }
 
     // ---- S-Pen Side Button ----
@@ -1334,6 +1651,7 @@ class StudioController(
     fun undo(): Boolean {
         if (screenMode == EditorScreenMode.ASSET_EDITOR) {
             val prev = assetUndoStack.removeLastOrNull() ?: return false
+            assetRedoStack.addLast(editingAssetDraft)
             editingAssetDraft = prev
             rebuildAssetEditorScene()
             showToast("Undo")
@@ -1344,6 +1662,25 @@ class StudioController(
         layerTree = prev
         rebuildAll3DScenes()
         updateUndoFlags()
+        showToast("Undo")
+        return true
+    }
+
+    fun redo(): Boolean {
+        if (screenMode == EditorScreenMode.ASSET_EDITOR) {
+            val next = assetRedoStack.removeLastOrNull() ?: return false
+            assetUndoStack.addLast(editingAssetDraft)
+            editingAssetDraft = next
+            rebuildAssetEditorScene()
+            showToast("Redo")
+            return true
+        }
+        val next = redoStack.removeLastOrNull() ?: return false
+        undoStack.addLast(layerTree)
+        layerTree = next
+        rebuildAll3DScenes()
+        updateUndoFlags()
+        showToast("Redo")
         return true
     }
 

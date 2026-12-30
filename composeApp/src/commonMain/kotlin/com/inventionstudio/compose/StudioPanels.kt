@@ -32,38 +32,49 @@ fun StudioHudOverlay(
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier.fillMaxSize()) {
-        // 1. LEFT VERTICAL RAIL (Icons + Labels default · Scene Studio & Asset Editor)
-        LeftToolRail(
-            controller = controller,
-            appUpdater = appUpdater,
-            onOpenAssets = onOpenAssets,
-            onOpenSettings = onOpenSettings,
-            onOpenUpdates = onOpenUpdates,
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 10.dp, top = 12.dp, bottom = 12.dp),
-        )
+        if (!controller.zenFullscreenMode) {
+            // 1. LEFT VERTICAL RAIL (Icons + Labels default · Scene Studio & Asset Editor)
+            LeftToolRail(
+                controller = controller,
+                appUpdater = appUpdater,
+                onOpenAssets = onOpenAssets,
+                onOpenSettings = onOpenSettings,
+                onOpenUpdates = onOpenUpdates,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 10.dp, top = 12.dp, bottom = 12.dp),
+            )
 
-        // 2. CONDITIONAL TOP CONTEXT PILL (ONLY when in Asset Editor, Flat Sketch Edit, or Pick Part mode!)
-        TopContextPill(
-            controller = controller,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 10.dp),
-        )
+            // 2. CONDITIONAL TOP CONTEXT PILL (ONLY when in Asset Editor, Flat Sketch Edit, or Pick Part mode!)
+            TopContextPill(
+                controller = controller,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp),
+            )
 
-        // 3. RIGHT COLLAPSIBLE STACK (Inspector ALWAYS Top · Layers / Parts ALWAYS Bottom!)
-        RightStudioDock(
-            controller = controller,
-            onOpenAssets = onOpenAssets,
-            onOpenCharacterProportions = onOpenCharacterEditor,
-            modifier = Modifier
-                .align(if (controller.rightDockExpanded) Alignment.TopEnd else Alignment.CenterEnd)
-                .padding(end = 10.dp, top = 10.dp, bottom = 10.dp)
-                .then(if (controller.rightDockExpanded) Modifier.fillMaxHeight() else Modifier),
-        )
+            // 3. RIGHT COLLAPSIBLE STACK (Inspector ALWAYS Top · Layers / Parts ALWAYS Bottom!)
+            RightStudioDock(
+                controller = controller,
+                onOpenAssets = onOpenAssets,
+                onOpenCharacterProportions = onOpenCharacterEditor,
+                modifier = Modifier
+                    .align(if (controller.rightDockExpanded) Alignment.TopEnd else Alignment.CenterEnd)
+                    .padding(end = 10.dp, top = 10.dp, bottom = 10.dp)
+                    .then(if (controller.rightDockExpanded) Modifier.fillMaxHeight() else Modifier),
+            )
+        }
 
-        // 4. TRANSIENT BOTTOM TOAST PILL
+        // 4. FLOATING BLENDER-STYLE RADIAL PIE MENU (Opened by 1-Finger Double-Tap!)
+        controller.pieMenuScreenPos?.let { anchor ->
+            RadialPieMenuOverlay(
+                controller = controller,
+                anchorScreenPx = anchor,
+                onDismiss = { controller.dismissPieMenu() },
+            )
+        }
+
+        // 5. TRANSIENT BOTTOM TOAST PILL
         controller.toastMessage?.let { msg ->
             Box(
                 modifier = Modifier
