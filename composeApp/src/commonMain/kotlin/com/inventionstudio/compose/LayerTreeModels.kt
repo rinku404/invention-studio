@@ -4,8 +4,61 @@ import com.inventionstudio.canvas.VectorStroke
 import com.inventionstudio.rig3d.CameraSpec
 import com.inventionstudio.rig3d.CharacterBlueprint
 import com.inventionstudio.rig3d.CharacterPresets
+import com.inventionstudio.rig3d.DEG_TO_RAD
 import com.inventionstudio.rig3d.PoseRig3D
 import kotlinx.serialization.Serializable
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Per-layer 2D transform around canvas pivot (canvasWidth/2, canvasHeight/2).
+ */
+@Serializable
+data class LayerTransform(
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val scale: Float = 1f,
+    val rotationDeg: Float = 0f,
+) {
+    val isIdentity: Boolean
+        get() = offsetX == 0f && offsetY == 0f && scale == 1f && rotationDeg == 0f
+
+    fun localToCanvas(x: Float, y: Float, pivotX: Float, pivotY: Float): Pair<Float, Float> {
+        val dx = (x - pivotX) * scale
+        val dy = (y - pivotY) * scale
+        val rad = rotationDeg * DEG_TO_RAD
+        val c = cos(rad)
+        val s = sin(rad)
+        val rx = dx * c - dy * s
+        val ry = dx * s + dy * c
+        return (rx + pivotX + offsetX) to (ry + pivotY + offsetY)
+    }
+
+    fun canvasToLocal(x: Float, y: Float, pivotX: Float, pivotY: Float): Pair<Float, Float> {
+        val dx = x - pivotX - offsetX
+        val dy = y - pivotY - offsetY
+        val rad = -rotationDeg * DEG_TO_RAD
+        val c = cos(rad)
+        val s = sin(rad)
+        val rx = dx * c - dy * s
+        val ry = dx * s + dy * c
+        val invScale = if (scale > 1e-4f) 1f / scale else 1f
+        return (rx * invScale + pivotX) to (ry * invScale + pivotY)
+    }
+}
+
+fun VectorStroke.transformedBy(transform: LayerTransform, pivotX: Float, pivotY: Float): VectorStroke {
+    if (transform.isIdentity) return this
+    val n = pointCount
+    val outXs = FloatArray(n)
+    val outYs = FloatArray(n)
+    for (i in 0 until n) {
+        val (cx, cy) = transform.localToCanvas(xs[i], ys[i], pivotX, pivotY)
+        outXs[i] = cx
+        outYs[i] = cy
+    }
+    return copy(xs = outXs, ys = outYs)
+}
 
 /**
  * ibisPaint-style hierarchical layer tree where:
@@ -33,6 +86,7 @@ data class SketchLayerItem(
     override val visible: Boolean = true,
     override val opacity: Float = 1.0f,
     val strokes: List<VectorStroke> = emptyList(),
+    val transform: LayerTransform = LayerTransform(),
 ) : StudioLayerItem
 
 @Serializable
@@ -44,6 +98,7 @@ data class Character3DLayerItem(
     val blueprintId: String = CharacterPresets.Natural75.id,
     val pose: PoseRig3D = frontFacingNeutralPose(CharacterPresets.Natural75),
     val showBaseForms: Boolean = true,
+    val scale: Float = 1.0f,
 ) : StudioLayerItem
 
 @Serializable

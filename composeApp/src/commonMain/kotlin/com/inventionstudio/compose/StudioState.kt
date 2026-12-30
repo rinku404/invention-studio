@@ -24,9 +24,11 @@ import com.inventionstudio.geometry.HamptonRole
 import com.inventionstudio.rig3d.CameraSpec
 import com.inventionstudio.rig3d.CharacterBlueprint
 import com.inventionstudio.rig3d.CharacterPresets
+import com.inventionstudio.rig3d.EulerAngles
 import com.inventionstudio.rig3d.HamptonFormsBuilder
 import com.inventionstudio.rig3d.IkSolver3D
 import com.inventionstudio.rig3d.JointId
+import com.inventionstudio.rig3d.JointRomConstraints
 import com.inventionstudio.rig3d.PoseRig3D
 import com.inventionstudio.rig3d.ProjectedRigScene
 import com.inventionstudio.rig3d.RigKinematics
@@ -61,6 +63,7 @@ enum class StudioToolMode {
     PEN,
     ERASER,
     ADJUST,
+    TRANSFORM,
     ORBIT,
 }
 
@@ -270,6 +273,15 @@ class StudioController(
         showToast("Returned to $folderName camera")
     }
 
+    fun selectTransformMode() {
+        if (toolMode == StudioToolMode.TRANSFORM) {
+            toolMode = StudioToolMode.PEN
+            return
+        }
+        toolMode = StudioToolMode.TRANSFORM
+        selectedJoint = null
+    }
+
     fun selectOrbitMode() {
         if (toolMode == StudioToolMode.ORBIT) {
             toolMode = StudioToolMode.PEN
@@ -290,6 +302,126 @@ class StudioController(
             pitchDeg = (base.pitchDeg + deltaPitchDeg).coerceIn(-80f, 80f),
         )
         rebuildAllCharacterScenes()
+    }
+
+    fun panWholeScene(deltaCanvasX: Float, deltaCanvasY: Float, canvasW: Float, canvasH: Float) {
+        val base = effectiveViewportCamera()
+        val cam = base.toOrbitCamera(viewportAspect)
+        val deltaNorm = Vec2(
+            x = -deltaCanvasX / canvasW.coerceAtLeast(1f),
+            y = -deltaCanvasY / canvasH.coerceAtLeast(1f),
+        )
+        val worldDelta = cam.unprojectScreenDelta(deltaNorm, base.distance)
+        sceneInspectCamera = base.copy(
+            targetX = (base.targetX + worldDelta.x).coerceIn(-12f, 12f),
+            targetY = (base.targetY + worldDelta.y).coerceIn(-4f, 14f),
+            targetZ = (base.targetZ + worldDelta.z).coerceIn(-12f, 12f),
+        )
+        rebuildAllCharacterScenes()
+    }
+
+    fun zoomWholeScene(zoomRatio: Float) {
+        if (!zoomRatio.isFinite() || zoomRatio <= 0.05f) return
+        val base = effectiveViewportCamera()
+        val nextDist = (base.distance / zoomRatio).coerceIn(3.0f, 32.0f)
+        sceneInspectCamera = base.copy(distance = nextDist)
+        rebuildAllCharacterScenes()
+    }
+
+    fun panActiveLayer(deltaCanvasX: Float, deltaCanvasY: Float, canvasW: Float, canvasH: Float) {
+        val active = activeItem() ?: return
+        val cam = effectiveViewportCamera().toOrbitCamera(viewportAspect)
+        val deltaNorm = Vec2(deltaCanvasX / canvasW.coerceAtLeast(1f), deltaCanvasY / canvasH.coerceAtLeast(1f))
+        val worldDelta = cam.unprojectScreenDelta(deltaNorm, effectiveViewportCamera().distance)
+
+        fun applyPan(item: StudioLayerItem): StudioLayerItem = when (item) {
+            is SketchLayerItem -> item.copy(
+                transform = item.transform.copy(
+                    offsetX = (item.transform.offsetX + deltaCanvasX).coerceIn(-canvasW, canvasW),
+                    offsetY = (item.transform.offsetY + deltaCanvasY).coerceIn(-canvasH, canvasH),
+                ),
+            )
+            is Character3DLayerItem -> item.copy(
+                pose = item.pose.copy(
+                    rootPosition = Vec3(
+                        x = (item.pose.rootPosition.x + worldDelta.x).coerceIn(-12f, 12f),
+                        y = (item.pose.rootPosition.y + worldDelta.y).coerceIn(-8f, 10f),
+                        z = (item.pose.rootPosition.z + worldDelta.z).coerceIn(-12f, 12f),
+                    ),
+                ),
+            )
+            is LayerFolderItem -> item.copy(children = item.children.map(::applyPan))
+        }
+
+        layerTree = LayerTreeOps.updateById(layerTree, active.id, ::applyPan)
+        rebuildAllCharacterScenes()
+    }
+
+    fun scaleActiveLayer(scaleRatio: Float) {
+        if (!scaleRatio.isFinite() || scaleRatio <= 0.05f) return
+        val active = activeItem() ?: return
+
+        fun applyScale(item: StudioLayerItem): StudioLayerItem = when (item) {
+            is SketchLayerItem -> item.copy(
+                transform = item.transform.copy(scale = (item.transform.scale * scaleRatio).coerceIn(0.2f, 4.0f)),
+            )
+            is Character3DLayerItem -> item.copy(
+                scale = (item.scale * scaleRatio).coerceIn(0.25f, 3.5f),
+            )
+            is LayerFolderItem -> item.copy(children = item.children.map(::applyScale))
+        }
+
+        layerTree = LayerTreeOps.updateById(layerTree, active.id, ::applyScale)
+        rebuildAllCharacterScenes()
+    }
+
+    fun rotateActiveLayer(deltaXDeg: Float, deltaYDeg: Float) {
+        val active = activeItem() ?: return
+
+        fun applyRotate(item: StudioLayerItem): StudioLayerItem = when (item) {
+            is SketchLayerItem -> item.copy(
+                transform = item.transform.copy(
+                    rotationDeg = ((item.transform.rotationDeg + deltaXDeg + 540f) % 360f) - 180f,
+                ),
+            )
+            is Character3DLayerItem -> {
+                val cur = item.pose.rotationFor(JointId.PELVIS_ROOT)
+                val nextRot = JointRomConstraints.clamp(
+                    JointId.PELVIS_ROOT,
+                    EulerAngles(
+                        pitchDeg = cur.pitchDeg + deltaYDeg,
+                        yawDeg = cur.yawDeg + deltaXDeg,
+                        rollDeg = cur.rollDeg,
+                    ),
+                )
+                item.copy(
+                    pose = item.pose.copy(
+                        jointRotations = item.pose.jointRotations + (JointId.PELVIS_ROOT to nextRot),
+                    ),
+                )
+            }
+            is LayerFolderItem -> item.copy(children = item.children.map(::applyRotate))
+        }
+
+        layerTree = LayerTreeOps.updateById(layerTree, active.id, ::applyRotate)
+        rebuildAllCharacterScenes()
+    }
+
+    fun resetActiveLayerTransform() {
+        val active = activeItem() ?: return
+        fun applyReset(item: StudioLayerItem): StudioLayerItem = when (item) {
+            is SketchLayerItem -> item.copy(transform = LayerTransform())
+            is Character3DLayerItem -> item.copy(
+                scale = 1.0f,
+                pose = item.pose.copy(
+                    rootPosition = Vec3.ZERO,
+                    jointRotations = item.pose.jointRotations - JointId.PELVIS_ROOT,
+                ),
+            )
+            is LayerFolderItem -> item.copy(children = item.children.map(::applyReset))
+        }
+        commitTreeChange(LayerTreeOps.updateById(layerTree, active.id, ::applyReset))
+        showToast("Reset transform: ${active.name}")
     }
 
     fun previewSceneViewYaw(yawDeg: Float, label: String) {
@@ -375,7 +507,9 @@ class StudioController(
                 }
             }
             is Character3DLayerItem -> {
-                toolMode = StudioToolMode.ADJUST
+                if (toolMode != StudioToolMode.TRANSFORM && toolMode != StudioToolMode.ORBIT) {
+                    toolMode = StudioToolMode.ADJUST
+                }
             }
             is LayerFolderItem -> Unit
         }
@@ -575,7 +709,7 @@ class StudioController(
         if (buffer.size <= 0 || toolMode != StudioToolMode.PEN) return
         val target = targetSketchLayer() ?: return
         val strokeId = "s_${currentEpochMs()}_${strokeCounter++}"
-        val stroke = buffer.toVectorStroke(
+        val rawStroke = buffer.toVectorStroke(
             id = strokeId,
             layerId = target.id,
             brush = BrushPreset.COL_ERASE_BLUE,
@@ -583,6 +717,21 @@ class StudioController(
             baseWidthPx = BrushPreset.COL_ERASE_BLUE.baseWidthPx,
             opacity = BrushPreset.COL_ERASE_BLUE.opacity,
         )
+        val pivotX = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH * 0.5f
+        val pivotY = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT * 0.5f
+        val stroke = if (target.transform.isIdentity) {
+            rawStroke
+        } else {
+            val n = rawStroke.pointCount
+            val localXs = FloatArray(n)
+            val localYs = FloatArray(n)
+            for (i in 0 until n) {
+                val (lx, ly) = target.transform.canvasToLocal(rawStroke.xs[i], rawStroke.ys[i], pivotX, pivotY)
+                localXs[i] = lx
+                localYs[i] = ly
+            }
+            rawStroke.copy(xs = localXs, ys = localYs)
+        }
         commitTreeChange(
             LayerTreeOps.updateById(layerTree, target.id) { item ->
                 if (item is SketchLayerItem) item.copy(strokes = item.strokes + stroke, visible = true) else item
@@ -593,8 +742,12 @@ class StudioController(
     fun eraseAt(x: Float, y: Float, radiusPx: Float = BrushPreset.ERASER.baseWidthPx * 0.7f) {
         val target = targetSketchLayer() ?: return
         if (target.strokes.isEmpty()) return
-        val rSq = radiusPx * radiusPx
-        val remaining = target.strokes.filterNot { it.minDistanceSqToPoint(x, y) <= rSq }
+        val pivotX = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH * 0.5f
+        val pivotY = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT * 0.5f
+        val (lx, ly) = target.transform.canvasToLocal(x, y, pivotX, pivotY)
+        val localRadius = radiusPx / target.transform.scale.coerceAtLeast(0.2f)
+        val rSq = localRadius * localRadius
+        val remaining = target.strokes.filterNot { it.minDistanceSqToPoint(lx, ly) <= rSq }
         if (remaining.size != target.strokes.size) {
             commitTreeChange(
                 LayerTreeOps.updateById(layerTree, target.id) { item ->
@@ -683,7 +836,11 @@ class StudioController(
                 val sourceSketches = folderSketches.ifEmpty {
                     listOfNotNull(targetSketchLayer()?.takeIf { it.strokes.isNotEmpty() })
                 }
-                val combinedStrokes = sourceSketches.flatMap { it.strokes }
+                val pivotX = ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH * 0.5f
+                val pivotY = ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT * 0.5f
+                val combinedStrokes = sourceSketches.flatMap { sketch ->
+                    sketch.strokes.map { it.transformedBy(sketch.transform, pivotX, pivotY) }
+                }
                 if (combinedStrokes.isEmpty()) {
                     showToast("Draw a sketch first", 1800L)
                     return@launch

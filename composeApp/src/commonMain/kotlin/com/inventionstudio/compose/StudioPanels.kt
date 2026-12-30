@@ -104,6 +104,12 @@ fun StudioHudOverlay(
                     onClick = { controller.selectAdjustMode() },
                 )
                 StudioChipButton(
+                    text = "Transform",
+                    accent = StudioColors.HamptonTerracotta,
+                    selected = controller.toolMode == StudioToolMode.TRANSFORM,
+                    onClick = { controller.selectTransformMode() },
+                )
+                StudioChipButton(
                     text = "Orbit",
                     accent = StudioColors.WarningAmber,
                     selected = controller.toolMode == StudioToolMode.ORBIT,
@@ -137,10 +143,12 @@ fun StudioHudOverlay(
             }
         }
 
-        // 1b. Scene Inspection / Quick View-Orientation Strip
+        // 1b. Transform / Scene Inspection / Quick View-Orientation Strip
         val inspectCam = controller.sceneInspectCamera
+        val isTransformMode = controller.toolMode == StudioToolMode.TRANSFORM
         val showAngleStrip = controller.toolMode == StudioToolMode.ADJUST ||
             controller.toolMode == StudioToolMode.ORBIT ||
+            isTransformMode ||
             inspectCam != null
         if (showAngleStrip) {
             val activeCam = controller.effectiveViewportCamera()
@@ -154,50 +162,75 @@ fun StudioHudOverlay(
                     .background(StudioColors.PanelBg)
                     .border(
                         width = 1.dp,
-                        color = if (inspectCam != null) StudioColors.WarningAmber else StudioColors.PanelBorder,
+                        color = when {
+                            isTransformMode -> StudioColors.HamptonTerracotta
+                            inspectCam != null -> StudioColors.WarningAmber
+                            else -> StudioColors.PanelBorder
+                        },
                         shape = RoundedCornerShape(12.dp),
                     )
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                if (inspectCam != null) {
+                if (isTransformMode) {
+                    val targetName = controller.activeItem()?.name ?: "Layer"
                     Text(
-                        text = "Scene View (${inspectCam.yawDeg.toInt()}° / ${inspectCam.pitchDeg.toInt()}°)",
-                        color = StudioColors.WarningAmber,
+                        text = "Transform \"$targetName\" · Fingers: Move/Pinch-Scale · S-Pen: Rotate",
+                        color = StudioColors.HamptonTerracotta,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                     StudioChipButton(
-                        text = "Back to $folderName",
-                        accent = StudioColors.ColEraseBlue,
+                        text = "Reset",
+                        accent = StudioColors.HamptonRed,
                         selected = false,
-                        onClick = { controller.returnToActiveFolderView() },
+                        onClick = { controller.resetActiveLayerTransform() },
                     )
-                    StudioChipButton(
-                        text = "Save to $folderName",
-                        accent = StudioColors.BalancedGreen,
-                        selected = true,
-                        onClick = { controller.requestSaveInspectCameraToFolder("Save current scene view angle") },
-                    )
-                    VerticalHairline()
-                }
-                listOf(
-                    "Front" to 0f,
-                    "3/4 L" to 45f,
-                    "Side L" to 90f,
-                    "Back" to 180f,
-                    "Side R" to -90f,
-                    "3/4 R" to -45f,
-                ).forEach { (label, yaw) ->
-                    val diff = kotlin.math.abs(((activeCam.yawDeg - yaw + 540f) % 360f) - 180f)
-                    StudioChipButton(
-                        text = label,
-                        accent = StudioColors.HamptonViolet,
-                        selected = diff < 18f,
-                        onClick = { controller.previewSceneViewYaw(yaw, label) },
-                    )
+                } else {
+                    if (inspectCam != null) {
+                        Text(
+                            text = if (controller.toolMode == StudioToolMode.ORBIT) {
+                                "Scene (${inspectCam.yawDeg.toInt()}°/${inspectCam.pitchDeg.toInt()}°) · Fingers: Move/Zoom · S-Pen: Rotate"
+                            } else {
+                                "Scene View (${inspectCam.yawDeg.toInt()}° / ${inspectCam.pitchDeg.toInt()}°)"
+                            },
+                            color = StudioColors.WarningAmber,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        StudioChipButton(
+                            text = "Back to $folderName",
+                            accent = StudioColors.ColEraseBlue,
+                            selected = false,
+                            onClick = { controller.returnToActiveFolderView() },
+                        )
+                        StudioChipButton(
+                            text = "Save to $folderName",
+                            accent = StudioColors.BalancedGreen,
+                            selected = true,
+                            onClick = { controller.requestSaveInspectCameraToFolder("Save current scene view angle") },
+                        )
+                        VerticalHairline()
+                    }
+                    listOf(
+                        "Front" to 0f,
+                        "3/4 L" to 45f,
+                        "Side L" to 90f,
+                        "Back" to 180f,
+                        "Side R" to -90f,
+                        "3/4 R" to -45f,
+                    ).forEach { (label, yaw) ->
+                        val diff = kotlin.math.abs(((activeCam.yawDeg - yaw + 540f) % 360f) - 180f)
+                        StudioChipButton(
+                            text = label,
+                            accent = StudioColors.HamptonViolet,
+                            selected = diff < 18f,
+                            onClick = { controller.previewSceneViewYaw(yaw, label) },
+                        )
+                    }
                 }
             }
         }

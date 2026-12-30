@@ -14,7 +14,9 @@ data class CameraSpec(
     val distance: Float = 11.5f,
     val fovDeg: Float = 38f,
     val targetY: Float = 3.75f,
-    val horizonNormalizedY: Float = 0.5f
+    val horizonNormalizedY: Float = 0.5f,
+    val targetX: Float = 0f,
+    val targetZ: Float = 0f
 ) {
     fun toOrbitCamera(aspect: Float): OrbitCamera = OrbitCamera(
         yawDeg = yawDeg,
@@ -23,7 +25,9 @@ data class CameraSpec(
         fovDeg = fovDeg,
         targetY = targetY,
         horizonNormalizedY = horizonNormalizedY,
-        aspect = aspect
+        aspect = aspect,
+        targetX = targetX,
+        targetZ = targetZ
     )
 }
 

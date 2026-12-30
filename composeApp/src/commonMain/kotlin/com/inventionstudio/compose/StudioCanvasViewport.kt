@@ -72,6 +72,9 @@ private enum class ActiveDragMode {
     DRAG_JOINT,
     ADJUST_JOINT_DEPTH,
     ORBIT_CAMERA,
+    PAN_CAMERA,
+    PAN_LAYER,
+    ROTATE_LAYER,
 }
 
 private data class ViewportTransform(
@@ -167,7 +170,11 @@ fun StudioCanvasViewport(
                                 val scrollY = changes.firstOrNull()?.scrollDelta?.y ?: 0f
                                 if (scrollY != 0f) {
                                     val factor = if (scrollY < 0f) 1.1f else 0.9f
-                                    userZoom = (userZoom * factor).coerceIn(0.45f, 4.5f)
+                                    when (toolMode) {
+                                        StudioToolMode.ORBIT -> controller.zoomWholeScene(factor)
+                                        StudioToolMode.TRANSFORM -> controller.scaleActiveLayer(factor)
+                                        else -> userZoom = (userZoom * factor).coerceIn(0.45f, 4.5f)
+                                    }
                                     changes.forEach { it.consume() }
                                 }
                                 if (pressed.isEmpty()) break
@@ -194,14 +201,37 @@ fun StudioCanvasViewport(
                                 val pa = prevAngle
                                 if (pc != null && ps != null && pa != null) {
                                     val panDelta = centroid - pc
-                                    val zoomRatio = span / ps
+                                    val zoomRatio = (span / ps).coerceIn(0.5f, 2.0f)
                                     var angleDelta = angle - pa
                                     while (angleDelta > 180f) angleDelta -= 360f
                                     while (angleDelta < -180f) angleDelta += 360f
 
-                                    userPan += panDelta
-                                    userZoom = (userZoom * zoomRatio).coerceIn(0.45f, 4.5f)
-                                    userRotationDeg = (userRotationDeg + angleDelta) % 360f
+                                    val invTotalScale = 1f / (fitScale * userZoom).coerceAtLeast(0.15f)
+                                    when (toolMode) {
+                                        StudioToolMode.ORBIT -> {
+                                            controller.panWholeScene(
+                                                deltaCanvasX = panDelta.x * invTotalScale,
+                                                deltaCanvasY = panDelta.y * invTotalScale,
+                                                canvasW = PAPER_W,
+                                                canvasH = PAPER_H,
+                                            )
+                                            controller.zoomWholeScene(zoomRatio)
+                                        }
+                                        StudioToolMode.TRANSFORM -> {
+                                            controller.panActiveLayer(
+                                                deltaCanvasX = panDelta.x * invTotalScale,
+                                                deltaCanvasY = panDelta.y * invTotalScale,
+                                                canvasW = PAPER_W,
+                                                canvasH = PAPER_H,
+                                            )
+                                            controller.scaleActiveLayer(zoomRatio)
+                                        }
+                                        else -> {
+                                            userPan += panDelta
+                                            userZoom = (userZoom * zoomRatio).coerceIn(0.45f, 4.5f)
+                                            userRotationDeg = (userRotationDeg + angleDelta) % 360f
+                                        }
+                                    }
                                 }
 
                                 prevCentroid = centroid
@@ -232,7 +262,9 @@ fun StudioCanvasViewport(
                             }
 
                             val isStylusOrEraser = change.type == PointerType.Stylus || change.type == PointerType.Eraser
-                            if (stylusOnly && !isStylusOrEraser) {
+                            val isFingerTouch = change.type == PointerType.Touch
+                            val allowSingleFingerInMode = toolMode == StudioToolMode.ORBIT || toolMode == StudioToolMode.TRANSFORM
+                            if (stylusOnly && !isStylusOrEraser && !allowSingleFingerInMode) {
                                 continue
                             }
 
@@ -251,19 +283,29 @@ fun StudioCanvasViewport(
                                 val canvasPos = currentTransform.screenToCanvas(change.position)
 
                                 dragMode = when {
-                                    toolMode == StudioToolMode.ORBIT -> ActiveDragMode.ORBIT_CAMERA
+                                    toolMode == StudioToolMode.ORBIT -> {
+                                        // Fingers move/pan camera; S-Pen (or mouse) rotates camera!
+                                        if (isFingerTouch) ActiveDragMode.PAN_CAMERA else ActiveDragMode.ORBIT_CAMERA
+                                    }
+
+                                    toolMode == StudioToolMode.TRANSFORM -> {
+                                        controller.pushUndoCheckpointForRigDrag()
+                                        // Fingers move/scale layer; S-Pen (or mouse) rotates layer!
+                                        if (isFingerTouch) ActiveDragMode.PAN_LAYER else ActiveDragMode.ROTATE_LAYER
+                                    }
 
                                     toolMode == StudioToolMode.ADJUST -> {
-                                        val charId = controller.targetCharacterLayer()?.id
-                                        val scene = charId?.let { controller.scenesByCharId[it] }
-                                        if (scene == null) {
+                                        val charLayer = controller.targetCharacterLayer()
+                                        val scene = charLayer?.let { controller.scenesByCharId[it.id] }
+                                        if (scene == null || charLayer == null) {
                                             ActiveDragMode.NONE
                                         } else {
                                             controller.pushUndoCheckpointForRigDrag()
+                                            val unscaledCanvasPos = unscaleAroundCharacterPivot(canvasPos, scene, charLayer.scale)
                                             when (
                                                 val hit = findHitJoint(
                                                     scene = scene,
-                                                    canvasPos = canvasPos,
+                                                    canvasPos = unscaledCanvasPos,
                                                     selectedJoint = controller.selectedJoint,
                                                     transform = currentTransform,
                                                 )
@@ -316,9 +358,52 @@ fun StudioCanvasViewport(
                                     change.consume()
                                 }
 
+                                ActiveDragMode.PAN_CAMERA -> {
+                                    val delta = change.position - lastScreenPos
+                                    lastScreenPos = change.position
+                                    val invTotalScale = 1f / currentTransform.totalScale.coerceAtLeast(0.15f)
+                                    controller.panWholeScene(
+                                        deltaCanvasX = delta.x * invTotalScale,
+                                        deltaCanvasY = delta.y * invTotalScale,
+                                        canvasW = PAPER_W,
+                                        canvasH = PAPER_H,
+                                    )
+                                    change.consume()
+                                }
+
+                                ActiveDragMode.PAN_LAYER -> {
+                                    val delta = change.position - lastScreenPos
+                                    lastScreenPos = change.position
+                                    val invTotalScale = 1f / currentTransform.totalScale.coerceAtLeast(0.15f)
+                                    controller.panActiveLayer(
+                                        deltaCanvasX = delta.x * invTotalScale,
+                                        deltaCanvasY = delta.y * invTotalScale,
+                                        canvasW = PAPER_W,
+                                        canvasH = PAPER_H,
+                                    )
+                                    change.consume()
+                                }
+
+                                ActiveDragMode.ROTATE_LAYER -> {
+                                    val delta = change.position - lastScreenPos
+                                    lastScreenPos = change.position
+                                    controller.rotateActiveLayer(
+                                        deltaXDeg = delta.x * 0.35f,
+                                        deltaYDeg = delta.y * 0.28f,
+                                    )
+                                    change.consume()
+                                }
+
                                 ActiveDragMode.DRAG_JOINT -> {
                                     val canvasPos = currentTransform.screenToCanvas(change.position)
-                                    controller.dragSelectedJoint(currentTransform.canvasToNormalized(canvasPos), PAPER_ASPECT)
+                                    val charLayer = controller.targetCharacterLayer()
+                                    val scene = charLayer?.let { controller.scenesByCharId[it.id] }
+                                    val mapped = if (charLayer != null && scene != null) {
+                                        unscaleAroundCharacterPivot(canvasPos, scene, charLayer.scale)
+                                    } else {
+                                        canvasPos
+                                    }
+                                    controller.dragSelectedJoint(currentTransform.canvasToNormalized(mapped), PAPER_ASPECT)
                                     lastScreenPos = change.position
                                     change.consume()
                                 }
@@ -412,35 +497,52 @@ fun StudioCanvasViewport(
                             val scene = controller.scenesByCharId[item.id] ?: continue
                             val isInteractiveTarget = toolMode == StudioToolMode.ADJUST && item.id == activeCharLayer?.id
                             val renderAlpha = if (isInteractiveTarget) alpha.coerceAtLeast(0.75f) else alpha
+                            val pivot = characterPivot(scene)
 
-                            drawWireframeRig(
-                                scene = scene,
-                                alpha = renderAlpha,
-                                selectedJoint = if (isInteractiveTarget) selectedJoint else null,
-                                showHandles = isInteractiveTarget,
-                            )
-                            if (item.showBaseForms) {
-                                drawBaseForms(scene = scene, alpha = renderAlpha * 0.85f)
-                            }
-                            if (isInteractiveTarget && selectedJoint != null) {
-                                val handle = scene.jointHandles.firstOrNull { it.jointId == selectedJoint }
-                                if (handle != null) {
-                                    drawJointDepthRing(
-                                        center = Offset(handle.pos.x * PAPER_W, handle.pos.y * PAPER_H),
-                                        jointId = selectedJoint,
-                                        textMeasurer = textMeasurer,
-                                    )
+                            withTransform({
+                                if (kotlin.math.abs(item.scale - 1f) > 1e-3f) {
+                                    scale(scaleX = item.scale, scaleY = item.scale, pivot = pivot)
+                                }
+                            }) {
+                                drawWireframeRig(
+                                    scene = scene,
+                                    alpha = renderAlpha,
+                                    selectedJoint = if (isInteractiveTarget) selectedJoint else null,
+                                    showHandles = isInteractiveTarget,
+                                )
+                                if (item.showBaseForms) {
+                                    drawBaseForms(scene = scene, alpha = renderAlpha * 0.85f)
+                                }
+                                if (isInteractiveTarget && selectedJoint != null) {
+                                    val handle = scene.jointHandles.firstOrNull { it.jointId == selectedJoint }
+                                    if (handle != null) {
+                                        drawJointDepthRing(
+                                            center = Offset(handle.pos.x * PAPER_W, handle.pos.y * PAPER_H),
+                                            jointId = selectedJoint,
+                                            textMeasurer = textMeasurer,
+                                        )
+                                    }
                                 }
                             }
                         }
 
                         is SketchLayerItem -> {
-                            drawSketchStrokes(
-                                strokes = item.strokes,
-                                layerAlpha = alpha,
-                                cache = cachedRibbons,
-                                ribbonBuffer = staticRibbonBuffer,
-                            )
+                            val t = item.transform
+                            withTransform({
+                                if (!t.isIdentity) {
+                                    translate(left = PAPER_W * 0.5f + t.offsetX, top = PAPER_H * 0.5f + t.offsetY)
+                                    rotate(degrees = t.rotationDeg, pivot = Offset.Zero)
+                                    scale(scaleX = t.scale, scaleY = t.scale, pivot = Offset.Zero)
+                                    translate(left = -PAPER_W * 0.5f, top = -PAPER_H * 0.5f)
+                                }
+                            }) {
+                                drawSketchStrokes(
+                                    strokes = item.strokes,
+                                    layerAlpha = alpha,
+                                    cache = cachedRibbons,
+                                    ribbonBuffer = staticRibbonBuffer,
+                                )
+                            }
                             if (item.id == activeSketchId && liveStrokeBuffer.size > 0) {
                                 drawLiveStrokeBuffer(
                                     buffer = liveStrokeBuffer,
@@ -501,6 +603,25 @@ private sealed interface HitResult {
     data object None : HitResult
     data class Joint(val jointId: JointId) : HitResult
     data object DepthRing : HitResult
+}
+
+private fun characterPivot(scene: ProjectedRigScene): Offset {
+    val pelvis = scene.jointHandles.firstOrNull { it.jointId == JointId.PELVIS_ROOT }?.pos
+    return if (pelvis != null) {
+        Offset(pelvis.x * PAPER_W, pelvis.y * PAPER_H)
+    } else {
+        Offset(PAPER_W * 0.5f, PAPER_H * 0.5f)
+    }
+}
+
+private fun unscaleAroundCharacterPivot(canvasPos: Offset, scene: ProjectedRigScene, scale: Float): Offset {
+    if (kotlin.math.abs(scale - 1f) < 1e-3f) return canvasPos
+    val pivot = characterPivot(scene)
+    val inv = 1f / scale.coerceAtLeast(0.2f)
+    return Offset(
+        x = (canvasPos.x - pivot.x) * inv + pivot.x,
+        y = (canvasPos.y - pivot.y) * inv + pivot.y,
+    )
 }
 
 private fun findHitJoint(

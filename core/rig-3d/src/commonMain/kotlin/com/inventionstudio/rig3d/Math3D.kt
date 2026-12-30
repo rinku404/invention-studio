@@ -492,9 +492,11 @@ class OrbitCamera(
     val fovDeg: Float,
     val targetY: Float,
     val horizonNormalizedY: Float = 0.5f,
-    val aspect: Float = 16f / 10f
+    val aspect: Float = 16f / 10f,
+    val targetX: Float = 0f,
+    val targetZ: Float = 0f
 ) {
-    val target: Vec3 = Vec3(0f, targetY, 0f)
+    val target: Vec3 = Vec3(targetX, targetY, targetZ)
     val eye: Vec3
     val viewMatrix: Mat4
     val projMatrix: Mat4

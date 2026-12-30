@@ -833,12 +833,12 @@ fun ConfirmFolderCameraDialog(
                 val cur = pending.currentCamera
                 val next = pending.proposedCamera
                 Text(
-                    text = "Current: Yaw ${cur.yawDeg.toInt()}° · Pitch ${cur.pitchDeg.toInt()}° · Dist ${((cur.distance * 10f).roundToInt() / 10f)}",
+                    text = "Current: Yaw ${cur.yawDeg.toInt()}° · Pitch ${cur.pitchDeg.toInt()}° · Dist ${((cur.distance * 10f).roundToInt() / 10f)} · Pos (${((cur.targetX * 10f).roundToInt() / 10f)}, ${((cur.targetY * 10f).roundToInt() / 10f)})",
                     color = StudioColors.TextMuted,
                     fontSize = 11.sp,
                 )
                 Text(
-                    text = "New:     Yaw ${next.yawDeg.toInt()}° · Pitch ${next.pitchDeg.toInt()}° · Dist ${((next.distance * 10f).roundToInt() / 10f)}",
+                    text = "New:     Yaw ${next.yawDeg.toInt()}° · Pitch ${next.pitchDeg.toInt()}° · Dist ${((next.distance * 10f).roundToInt() / 10f)} · Pos (${((next.targetX * 10f).roundToInt() / 10f)}, ${((next.targetY * 10f).roundToInt() / 10f)})",
                     color = StudioColors.BalancedGreen,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
