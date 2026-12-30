@@ -41,6 +41,12 @@ data class CustomFormNode(
     val pivotX: Float = 0f,
     val pivotY: Float = 0f,
     val pivotZ: Float = 0f,
+    val shapeOffsetX: Float = 0f,
+    val shapeOffsetY: Float = 0f,
+    val shapeOffsetZ: Float = 0f,
+    val shapeRotXDeg: Float = 0f,
+    val shapeRotYDeg: Float = 0f,
+    val shapeRotZDeg: Float = 0f,
     val mirrorOf: String? = null,
     val visible: Boolean = true,
     val locked: Boolean = false
@@ -54,19 +60,28 @@ data class CustomFormNode(
         pivotX = pivotX.coerceIn(-2.0f, 2.0f),
         pivotY = pivotY.coerceIn(-2.0f, 2.0f),
         pivotZ = pivotZ.coerceIn(-2.0f, 2.0f),
+        shapeOffsetX = shapeOffsetX.coerceIn(-5.0f, 5.0f),
+        shapeOffsetY = shapeOffsetY.coerceIn(-5.0f, 5.0f),
+        shapeOffsetZ = shapeOffsetZ.coerceIn(-5.0f, 5.0f),
+        shapeRotXDeg = shapeRotXDeg.coerceIn(-180f, 180f),
+        shapeRotYDeg = shapeRotYDeg.coerceIn(-180f, 180f),
+        shapeRotZDeg = shapeRotZDeg.coerceIn(-180f, 180f),
     )
 
     /**
      * Local offset of the volume's geometric center relative to its joint rotation pivot `(0, 0, 0)`.
-     * - `pivotY = -0.5f` ("Base"): volume extends `[0 .. +length]` above the joint hinge.
-     * - `pivotY =  0.0f` ("Center"): volume is centered `[-length/2 .. +length/2]`.
-     * - `pivotY = +0.5f` ("Top"): volume hangs `[-length .. 0]` below the joint hinge.
+     * Combines normalized hinge presets (`pivotX/Y/Z`) with free 3D form translation (`shapeOffsetX/Y/Z`).
      */
     fun meshCenterOffsetLocal(): Vec3 = Vec3(
-        x = -pivotX * width,
-        y = -pivotY * length,
-        z = -pivotZ * depth,
+        x = -pivotX * width + shapeOffsetX,
+        y = -pivotY * length + shapeOffsetY,
+        z = -pivotZ * depth + shapeOffsetZ,
     )
+
+    fun shapeLocalQuat(): Quat = EulerAngles(shapeRotXDeg, shapeRotYDeg, shapeRotZDeg).toQuat()
+
+    /** Transforms a point in the shape's own centered space into the joint's local space. */
+    fun shapePointToJointLocal(p: Vec3): Vec3 = shapeLocalQuat().rotate(p) + meshCenterOffsetLocal()
 }
 
 @Serializable
@@ -158,10 +173,9 @@ object CustomFormKinematics {
         val hz = n.depth * 0.5f
         val tt = n.topTaper
         val bt = n.bottomTaper
-        val centerOff = n.meshCenterOffsetLocal()
 
         fun w(x: Float, y: Float, z: Float): Vec3 =
-            frame.localPointToWorld(Vec3(x + centerOff.x, y + centerOff.y, z + centerOff.z))
+            frame.localPointToWorld(n.shapePointToJointLocal(Vec3(x, y, z)))
 
         return when (n.shape) {
             HamptonVolumeType.BOX -> {

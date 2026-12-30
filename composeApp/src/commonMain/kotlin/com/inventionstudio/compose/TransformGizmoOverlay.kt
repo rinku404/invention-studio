@@ -312,20 +312,19 @@ fun DrawScope.drawAssetPartSculptHandles(
     val hx = n.width * 0.5f
     val hy = n.length * 0.5f
     val hz = n.depth * 0.5f
-    val cOff = n.meshCenterOffsetLocal()
 
-    data class Spec(val kind: SculptHandleKind, val label: String, val color: Color, val anchorLocal: Vec3, val tipLocal: Vec3)
+    data class Spec(val kind: SculptHandleKind, val label: String, val color: Color, val anchorShape: Vec3, val tipShape: Vec3)
     val specs = listOf(
-        Spec(SculptHandleKind.LENGTH, "Len ${fmt2(n.length)}", GizmoColors.AxisY, cOff + Vec3(0f, hy, 0f), cOff + Vec3(0f, hy + 0.42f, 0f)),
-        Spec(SculptHandleKind.WIDTH, "W ${fmt2(n.width)}", GizmoColors.AxisX, cOff + Vec3(hx, 0f, 0f), cOff + Vec3(hx + 0.42f, 0f, 0f)),
-        Spec(SculptHandleKind.DEPTH, "D ${fmt2(n.depth)}", GizmoColors.AxisZ, cOff + Vec3(0f, 0f, hz), cOff + Vec3(0f, 0f, hz + 0.42f)),
-        Spec(SculptHandleKind.TOP_TAPER, "Top ${(n.topTaper * 100f).roundToInt()}%", GizmoColors.TaperAmber, cOff + Vec3(0f, hy, 0f), cOff + Vec3(hx * n.topTaper + 0.34f, hy, 0f)),
-        Spec(SculptHandleKind.BOTTOM_TAPER, "Bot ${(n.bottomTaper * 100f).roundToInt()}%", GizmoColors.TaperDeepAmber, cOff + Vec3(0f, -hy, 0f), cOff + Vec3(hx * n.bottomTaper + 0.34f, -hy, 0f)),
+        Spec(SculptHandleKind.LENGTH, "Len ${fmt2(n.length)}", GizmoColors.AxisY, Vec3(0f, hy, 0f), Vec3(0f, hy + 0.42f, 0f)),
+        Spec(SculptHandleKind.WIDTH, "W ${fmt2(n.width)}", GizmoColors.AxisX, Vec3(hx, 0f, 0f), Vec3(hx + 0.42f, 0f, 0f)),
+        Spec(SculptHandleKind.DEPTH, "D ${fmt2(n.depth)}", GizmoColors.AxisZ, Vec3(0f, 0f, hz), Vec3(0f, 0f, hz + 0.42f)),
+        Spec(SculptHandleKind.TOP_TAPER, "Top ${(n.topTaper * 100f).roundToInt()}%", GizmoColors.TaperAmber, Vec3(0f, hy, 0f), Vec3(hx * n.topTaper + 0.34f, hy, 0f)),
+        Spec(SculptHandleKind.BOTTOM_TAPER, "Bot ${(n.bottomTaper * 100f).roundToInt()}%", GizmoColors.TaperDeepAmber, Vec3(0f, -hy, 0f), Vec3(hx * n.bottomTaper + 0.34f, -hy, 0f)),
     )
 
     for (s in specs) {
-        val aProj = cam.project(frame.localPointToWorld(s.anchorLocal))
-        val tProj = cam.project(frame.localPointToWorld(s.tipLocal))
+        val aProj = cam.project(frame.localPointToWorld(n.shapePointToJointLocal(s.anchorShape)))
+        val tProj = cam.project(frame.localPointToWorld(n.shapePointToJointLocal(s.tipShape)))
         if (!aProj.isInFrontOfCamera || !tProj.isInFrontOfCamera) continue
         val a = Offset(aProj.normalized2D.x * paperW, aProj.normalized2D.y * paperH)
         val tip = Offset(tProj.normalized2D.x * paperW, tProj.normalized2D.y * paperH)
@@ -362,7 +361,7 @@ fun DrawScope.drawAssetPartSculptHandles(
     }
 
     // Center "Slide Shape" handle at geometric center -> slides the 3D volume freely around the fixed joint!
-    val centerProj = cam.project(frame.localPointToWorld(cOff))
+    val centerProj = cam.project(frame.localPointToWorld(n.meshCenterOffsetLocal()))
     val jointProj = cam.project(frame.position)
     if (centerProj.isInFrontOfCamera) {
         val m2 = Offset(centerProj.normalized2D.x * paperW, centerProj.normalized2D.y * paperH)

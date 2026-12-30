@@ -380,5 +380,24 @@ class Rig3dTests {
         val topPts = CustomFormKinematics.buildPartWireframePolylines(topPivotNode, topSolved.framesByNodeId.getValue("Arm")).flatten()
         assertEquals(-2f, topPts.minOf { it.y }, 1e-3f)
         assertEquals(0f, topPts.maxOf { it.y }, 1e-3f)
+
+        // Independent shape offset & rotation move ONLY the 3D mesh while keeping the joint & child joints fixed!
+        val parentJoint = CustomFormNode(
+            id = "Parent",
+            shape = HamptonVolumeType.BOX,
+            width = 1f,
+            length = 2f,
+            depth = 1f,
+            shapeOffsetX = 1.5f,
+            shapeRotZDeg = 90f,
+        )
+        val childJoint = CustomFormNode(id = "Child", parentId = "Parent", offsetY = 2f)
+        val indSolved = CustomFormKinematics.solve(CustomFormBlueprint("p3", "IndTest", nodes = listOf(parentJoint, childJoint)))
+        assertEquals(0f, indSolved.framesByNodeId.getValue("Parent").position.x, 1e-3f)
+        assertEquals(0f, indSolved.framesByNodeId.getValue("Child").position.x, 1e-3f)
+        assertEquals(2f, indSolved.framesByNodeId.getValue("Child").position.y, 1e-3f)
+        val movedPts = CustomFormKinematics.buildPartWireframePolylines(parentJoint, indSolved.framesByNodeId.getValue("Parent")).flatten()
+        assertEquals(0.5f, movedPts.minOf { it.x }, 1e-3f) // centered at x = 1.5, rotated 90deg -> length 2 along X -> [0.5..2.5]
+        assertEquals(2.5f, movedPts.maxOf { it.x }, 1e-3f)
     }
 }

@@ -84,6 +84,11 @@ enum class AssetToolMode {
     BEND,
 }
 
+enum class AssetEditTarget {
+    JOINT,
+    FORM,
+}
+
 class StudioController(
     storageRootPath: String,
     private val apiKeyProvider: ApiKeyProvider,
@@ -137,6 +142,8 @@ class StudioController(
     var assetTool by mutableStateOf(AssetToolMode.SCULPT)
         private set
     var assetSelectedNodeId by mutableStateOf<String?>(CustomFormPresets.HamptonTorsoArms.nodes.getOrNull(2)?.id ?: "Ribcage")
+        private set
+    var assetEditTarget by mutableStateOf(AssetEditTarget.FORM)
         private set
     var assetMirrorLR by mutableStateOf(true)
     var assetPivotKeepVolumeStationary by mutableStateOf(true)
@@ -1107,8 +1114,24 @@ class StudioController(
         editingAssetDraft = editingAssetDraft.copy(name = name)
     }
 
-    fun selectAssetNode(nodeId: String?) {
+    fun selectAssetNode(nodeId: String?, target: AssetEditTarget? = null) {
+        val prevId = assetSelectedNodeId
+        val prevTarget = assetEditTarget
         assetSelectedNodeId = nodeId
+        if (target != null) assetEditTarget = target
+        if (nodeId != null && target != null && (prevId != nodeId || prevTarget != target)) {
+            val nm = editingAssetDraft.nodes.firstOrNull { it.id == nodeId }?.name ?: nodeId
+            showToast(if (target == AssetEditTarget.JOINT) "Joint · $nm" else "Form · $nm", durationMs = 950L)
+        }
+    }
+
+    fun setAssetTarget(target: AssetEditTarget) {
+        val changed = assetEditTarget != target
+        assetEditTarget = target
+        if (changed) {
+            val nm = selectedAssetNode()?.name ?: return
+            showToast(if (target == AssetEditTarget.JOINT) "Editing Joint · $nm" else "Editing Form · $nm", durationMs = 950L)
+        }
     }
 
     fun selectedAssetNode(): CustomFormNode? =
@@ -1322,6 +1345,12 @@ class StudioController(
                         pivotX = -updatedTarget.pivotX,
                         pivotY = updatedTarget.pivotY,
                         pivotZ = updatedTarget.pivotZ,
+                        shapeOffsetX = -updatedTarget.shapeOffsetX,
+                        shapeOffsetY = updatedTarget.shapeOffsetY,
+                        shapeOffsetZ = updatedTarget.shapeOffsetZ,
+                        shapeRotXDeg = updatedTarget.shapeRotXDeg,
+                        shapeRotYDeg = -updatedTarget.shapeRotYDeg,
+                        shapeRotZDeg = -updatedTarget.shapeRotZDeg,
                     ).coerced()
                     else -> nd
                 }
@@ -1414,10 +1443,95 @@ class StudioController(
     }
 
     /**
-     * Moves the 3D shape freely around its FIXED joint socket (camera-aligned X/Y/Z).
-     * Joint position stays locked; the surrounding volume glides in 3D around the hinge!
+     * Moves ONLY the 3D shape freely around its FIXED joint socket (camera-aligned X/Y/Z).
+     * Joint & child joints never move!
      */
     fun slideAssetShapeAroundJoint3D(nodeId: String, deltaCanvasX: Float, deltaCanvasY: Float, paperAspect: Float) {
+        moveAssetFormAroundJoint3D(nodeId, deltaCanvasX, deltaCanvasY, TransformAxis.ALL, paperAspect)
+    }
+
+    fun moveAssetFormAroundJoint3D(
+        nodeId: String,
+        deltaCanvasX: Float,
+        deltaCanvasY: Float,
+        axis: TransformAxis?,
+        paperAspect: Float,
+    ) {
+        val frame = solvedEditingAsset.framesByNodeId[nodeId] ?: return
+        val cam = assetEditorCamera.toOrbitCamera(paperAspect)
+        val sens = 0.0050f
+        val worldDelta = cam.camRight * (deltaCanvasX * sens) + cam.camUp * (-deltaCanvasY * sens)
+        val dx = worldDelta.dot(frame.right)
+        val dy = worldDelta.dot(frame.up)
+        val dz = worldDelta.dot(frame.forward)
+        updateAssetNode(nodeId) { nd ->
+            when (axis) {
+                TransformAxis.X -> nd.copy(shapeOffsetX = (nd.shapeOffsetX + dx).coerceIn(-5f, 5f))
+                TransformAxis.Y -> nd.copy(shapeOffsetY = (nd.shapeOffsetY + dy).coerceIn(-5f, 5f))
+                TransformAxis.Z -> nd.copy(shapeOffsetZ = (nd.shapeOffsetZ + dz).coerceIn(-5f, 5f))
+                else -> nd.copy(
+                    shapeOffsetX = (nd.shapeOffsetX + dx).coerceIn(-5f, 5f),
+                    shapeOffsetY = (nd.shapeOffsetY + dy).coerceIn(-5f, 5f),
+                    shapeOffsetZ = (nd.shapeOffsetZ + dz).coerceIn(-5f, 5f),
+                )
+            }
+        }
+    }
+
+    /**
+     * Rotates / twists ONLY the 3D shape around its center while keeping the joint & all child joints fixed!
+     */
+    fun rotateAssetFormAroundJoint3D(
+        nodeId: String,
+        deltaCanvasX: Float,
+        deltaCanvasY: Float,
+        axis: TransformAxis?,
+        freeBendMode: Boolean,
+    ) {
+        updateAssetNode(nodeId) { nd ->
+            if (freeBendMode && axis == null) {
+                nd.copy(
+                    shapeRotXDeg = (nd.shapeRotXDeg + deltaCanvasY * 0.38f).coerceIn(-180f, 180f),
+                    shapeRotZDeg = (nd.shapeRotZDeg + deltaCanvasX * 0.38f).coerceIn(-180f, 180f),
+                )
+            } else {
+                val degDelta = (deltaCanvasX - deltaCanvasY * 0.45f) * 0.42f
+                when (axis ?: TransformAxis.Y) {
+                    TransformAxis.X -> nd.copy(shapeRotXDeg = (nd.shapeRotXDeg + deltaCanvasY * 0.42f).coerceIn(-180f, 180f))
+                    TransformAxis.Y -> nd.copy(shapeRotYDeg = (nd.shapeRotYDeg + deltaCanvasX * 0.45f).coerceIn(-180f, 180f))
+                    TransformAxis.Z -> nd.copy(shapeRotZDeg = (nd.shapeRotZDeg + degDelta).coerceIn(-180f, 180f))
+                    else -> nd.copy(shapeRotYDeg = (nd.shapeRotYDeg + deltaCanvasX * 0.45f).coerceIn(-180f, 180f))
+                }
+            }
+        }
+    }
+
+    fun resetAssetFormTransform(nodeId: String) {
+        pushAssetUndo()
+        updateAssetNode(nodeId) { nd ->
+            nd.copy(
+                pivotX = 0f,
+                pivotY = 0f,
+                pivotZ = 0f,
+                shapeOffsetX = 0f,
+                shapeOffsetY = 0f,
+                shapeOffsetZ = 0f,
+                shapeRotXDeg = 0f,
+                shapeRotYDeg = 0f,
+                shapeRotZDeg = 0f,
+            )
+        }
+        showToast("Form centered on joint")
+    }
+
+    /**
+     * Moves the joint pivot in camera-aligned 3D inside/outside the form while keeping the 3D mesh stationary.
+     */
+    fun dragAssetPivot3D(nodeId: String, deltaCanvasX: Float, deltaCanvasY: Float, paperAspect: Float) {
+        if (!assetPivotKeepVolumeStationary) {
+            moveAssetFormAroundJoint3D(nodeId, deltaCanvasX, deltaCanvasY, TransformAxis.ALL, paperAspect)
+            return
+        }
         val frame = solvedEditingAsset.framesByNodeId[nodeId] ?: return
         val cam = assetEditorCamera.toOrbitCamera(paperAspect)
         val sens = 0.0048f
@@ -1426,40 +1540,15 @@ class StudioController(
         val localDy = worldDelta.dot(frame.up)
         val localDz = worldDelta.dot(frame.forward)
         updateAssetNode(nodeId) { nd ->
-            val w = nd.width.coerceAtLeast(0.15f)
-            val l = nd.length.coerceAtLeast(0.15f)
-            val d = nd.depth.coerceAtLeast(0.15f)
             nd.copy(
-                pivotX = (nd.pivotX - localDx / w).coerceIn(-2f, 2f),
-                pivotY = (nd.pivotY - localDy / l).coerceIn(-2f, 2f),
-                pivotZ = (nd.pivotZ - localDz / d).coerceIn(-2f, 2f),
+                offsetX = (nd.offsetX + localDx).coerceIn(-6f, 6f),
+                offsetY = (nd.offsetY + localDy).coerceIn(-6f, 6f),
+                offsetZ = (nd.offsetZ + localDz).coerceIn(-6f, 6f),
+                shapeOffsetX = (nd.shapeOffsetX - localDx).coerceIn(-5f, 5f),
+                shapeOffsetY = (nd.shapeOffsetY - localDy).coerceIn(-5f, 5f),
+                shapeOffsetZ = (nd.shapeOffsetZ - localDz).coerceIn(-5f, 5f),
             )
         }
-    }
-
-    /**
-     * Moves the joint pivot in camera-aligned 3D inside/outside the form while keeping the 3D mesh stationary.
-     */
-    fun dragAssetPivot3D(nodeId: String, deltaCanvasX: Float, deltaCanvasY: Float, paperAspect: Float) {
-        val frame = solvedEditingAsset.framesByNodeId[nodeId] ?: return
-        val nd = editingAssetDraft.nodes.firstOrNull { it.id == nodeId } ?: return
-        val cam = assetEditorCamera.toOrbitCamera(paperAspect)
-        val sens = 0.0048f
-        val worldDelta = cam.camRight * (deltaCanvasX * sens) + cam.camUp * (-deltaCanvasY * sens)
-        val localDx = worldDelta.dot(frame.right)
-        val localDy = worldDelta.dot(frame.up)
-        val localDz = worldDelta.dot(frame.forward)
-        val w = nd.width.coerceAtLeast(0.15f)
-        val l = nd.length.coerceAtLeast(0.15f)
-        val d = nd.depth.coerceAtLeast(0.15f)
-        val sign = if (assetPivotKeepVolumeStationary) 1f else -1f
-        setAssetNodePivot(
-            nodeId = nodeId,
-            newPivotX = nd.pivotX + sign * localDx / w,
-            newPivotY = nd.pivotY + sign * localDy / l,
-            newPivotZ = nd.pivotZ + sign * localDz / d,
-            keepVolumeStationary = assetPivotKeepVolumeStationary,
-        )
     }
 
     /**

@@ -583,151 +583,235 @@ private fun AssetEditorInspectorBody(controller: StudioController) {
 
     InspectorDivider()
 
-    // Form Shape Selector — Left-Rail Style Icon + Label Tiles!
-    InspectorSectionLabel("Form · ${selNode.name}")
+    // Explicit Joint vs. Form target switcher (also switches automatically when tapping Joint ball or Form body!)
+    val editingForm = controller.assetEditTarget == AssetEditTarget.FORM
+    val pivotAccent = Color(0xFF06B6D4)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        listOf(
-            Triple(HamptonVolumeType.BOX, StudioIcon.FORM_BOX, "Box"),
-            Triple(HamptonVolumeType.CYLINDER, StudioIcon.FORM_CYLINDER, "Cyl"),
-            Triple(HamptonVolumeType.EGG, StudioIcon.FORM_EGG, "Egg"),
-            Triple(HamptonVolumeType.NONE, StudioIcon.FORM_JOINT, "Joint"),
-        ).forEach { (type, icon, label) ->
-            StudioTileButton(
-                icon = icon,
-                label = label,
-                selected = selNode.shape == type,
-                accent = StudioColors.HamptonTerracotta,
-                modifier = Modifier.weight(1f),
-                onClick = { controller.updateAssetNode(selNode.id) { it.copy(shape = type) } },
-            )
-        }
+        StudioTileButton(
+            icon = StudioIcon.FORM_JOINT,
+            label = "Joint",
+            selected = !editingForm,
+            accent = pivotAccent,
+            modifier = Modifier.weight(1f),
+            onClick = { controller.setAssetTarget(AssetEditTarget.JOINT) },
+        )
+        StudioTileButton(
+            icon = StudioIcon.FORM_BOX,
+            label = "Form",
+            selected = editingForm,
+            accent = StudioColors.HamptonTerracotta,
+            modifier = Modifier.weight(1f),
+            onClick = { controller.setAssetTarget(AssetEditTarget.FORM) },
+        )
     }
 
-    // Dimensions (supports squeezing down to 0.06 thin!)
-    InspectorSectionLabel("Size")
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        UnityAxisField("W", GizmoColors.AxisX, selNode.width, 0.02f, 0.06f..3.5f, 2, false, {},
-            { controller.updateAssetNode(selNode.id) { n -> n.copy(width = it) } }, Modifier.weight(1f))
-        UnityAxisField("L", GizmoColors.AxisY, selNode.length, 0.02f, 0.06f..4.5f, 2, false, {},
-            { controller.updateAssetNode(selNode.id) { n -> n.copy(length = it) } }, Modifier.weight(1f))
-        UnityAxisField("D", GizmoColors.AxisZ, selNode.depth, 0.02f, 0.06f..3.5f, 2, false, {},
-            { controller.updateAssetNode(selNode.id) { n -> n.copy(depth = it) } }, Modifier.weight(1f))
-    }
-
-    // Taper
-    InspectorSectionLabel("Taper")
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        UnityAxisField("Top", GizmoColors.TaperAmber, selNode.topTaper, 0.02f, 0.02f..2.2f, 2, false, {},
-            { controller.updateAssetNode(selNode.id) { n -> n.copy(topTaper = it) } }, Modifier.weight(1f))
-        UnityAxisField("Bot", GizmoColors.TaperDeepAmber, selNode.bottomTaper, 0.02f, 0.02f..2.2f, 2, false, {},
-            { controller.updateAssetNode(selNode.id) { n -> n.copy(bottomTaper = it) } }, Modifier.weight(1f))
-    }
-
-    InspectorDivider()
-
-    // Movable Joint Pivot / Shape-Around-Joint Offset
-    val pivotAccent = Color(0xFF06B6D4)
-    val keepShape = controller.assetPivotKeepVolumeStationary
-    InspectorTransformSection(
-        icon = StudioIcon.TARGET_PICK,
-        label = "Pivot",
-        accent = pivotAccent,
-        active = controller.assetTool == AssetToolMode.PIVOT,
-        onClickHeader = {
-            if (controller.assetTool != AssetToolMode.PIVOT) controller.toggleAssetTool(AssetToolMode.PIVOT)
-        },
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-            StudioOptionChip("Move Joint", keepShape, pivotAccent, Modifier.weight(1f)) {
-                controller.assetPivotKeepVolumeStationary = true
-            }
-            StudioOptionChip("Move Shape", !keepShape, StudioColors.WarningAmber, Modifier.weight(1f)) {
-                controller.assetPivotKeepVolumeStationary = false
+    if (editingForm) {
+        // ---- EDITING THE 3D FORM (Joint stays fixed!) ----
+        InspectorSectionLabel("Shape · ${selNode.name}")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            listOf(
+                Triple(HamptonVolumeType.BOX, StudioIcon.FORM_BOX, "Box"),
+                Triple(HamptonVolumeType.CYLINDER, StudioIcon.FORM_CYLINDER, "Cyl"),
+                Triple(HamptonVolumeType.EGG, StudioIcon.FORM_EGG, "Egg"),
+                Triple(HamptonVolumeType.NONE, StudioIcon.FORM_JOINT, "None"),
+            ).forEach { (type, icon, label) ->
+                StudioTileButton(
+                    icon = icon,
+                    label = label,
+                    selected = selNode.shape == type,
+                    accent = StudioColors.HamptonTerracotta,
+                    modifier = Modifier.weight(1f),
+                    onClick = { controller.updateAssetNode(selNode.id) { it.copy(shape = type) } },
+                )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-            StudioOptionChip("Base", abs(selNode.pivotY + 0.5f) < 0.05f, pivotAccent, Modifier.weight(1f)) {
-                controller.pushAssetUndo()
-                controller.setAssetNodePivot(selNode.id, newPivotX = 0f, newPivotY = -0.5f, newPivotZ = 0f, keepVolumeStationary = keepShape)
-            }
-            StudioOptionChip("Center", abs(selNode.pivotY) < 0.05f && abs(selNode.pivotX) < 0.05f, pivotAccent, Modifier.weight(1f)) {
-                controller.pushAssetUndo()
-                controller.setAssetNodePivot(selNode.id, newPivotX = 0f, newPivotY = 0f, newPivotZ = 0f, keepVolumeStationary = keepShape)
-            }
-            StudioOptionChip("Top", abs(selNode.pivotY - 0.5f) < 0.05f, pivotAccent, Modifier.weight(1f)) {
-                controller.pushAssetUndo()
-                controller.setAssetNodePivot(selNode.id, newPivotX = 0f, newPivotY = 0.5f, newPivotZ = 0f, keepVolumeStationary = keepShape)
-            }
-        }
+
+        InspectorSectionLabel("Size")
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            UnityAxisField("PX", GizmoColors.AxisX, selNode.pivotX, 0.02f, -2f..2f, 2, false, {},
-                { controller.setAssetNodePivot(selNode.id, newPivotX = it, keepVolumeStationary = keepShape) }, Modifier.weight(1f))
-            UnityAxisField("PY", GizmoColors.AxisY, selNode.pivotY, 0.02f, -2f..2f, 2, false, {},
-                { controller.setAssetNodePivot(selNode.id, newPivotY = it, keepVolumeStationary = keepShape) }, Modifier.weight(1f))
-            UnityAxisField("PZ", GizmoColors.AxisZ, selNode.pivotZ, 0.02f, -2f..2f, 2, false, {},
-                { controller.setAssetNodePivot(selNode.id, newPivotZ = it, keepVolumeStationary = keepShape) }, Modifier.weight(1f))
+            UnityAxisField("W", GizmoColors.AxisX, selNode.width, 0.02f, 0.06f..3.5f, 2, false, {},
+                { controller.updateAssetNode(selNode.id) { n -> n.copy(width = it) } }, Modifier.weight(1f))
+            UnityAxisField("L", GizmoColors.AxisY, selNode.length, 0.02f, 0.06f..4.5f, 2, false, {},
+                { controller.updateAssetNode(selNode.id) { n -> n.copy(length = it) } }, Modifier.weight(1f))
+            UnityAxisField("D", GizmoColors.AxisZ, selNode.depth, 0.02f, 0.06f..3.5f, 2, false, {},
+                { controller.updateAssetNode(selNode.id) { n -> n.copy(depth = it) } }, Modifier.weight(1f))
         }
-    }
 
-    // Full 3D Joint Offset (X, Y, Z)
-    InspectorTransformSection(
-        icon = StudioIcon.MOVE,
-        label = "Offset",
-        accent = GizmoColors.AxisX,
-        active = controller.assetTool == AssetToolMode.MOVE,
-        onClickHeader = {
-            if (controller.assetTool != AssetToolMode.MOVE) controller.toggleAssetTool(AssetToolMode.MOVE)
-        },
-    ) {
+        InspectorSectionLabel("Taper")
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            UnityAxisField("X", GizmoColors.AxisX, selNode.offsetX, 0.03f, -6f..6f, 2,
-                highlighted = controller.assetTool == AssetToolMode.MOVE && controller.activeTransformAxis == TransformAxis.X,
-                onActivate = { if (controller.assetTool != AssetToolMode.MOVE) controller.toggleAssetTool(AssetToolMode.MOVE); controller.activeTransformAxis = TransformAxis.X },
-                onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(offsetX = it) } },
-                modifier = Modifier.weight(1f))
-            UnityAxisField("Y", GizmoColors.AxisY, selNode.offsetY, 0.03f, -6f..6f, 2,
-                highlighted = controller.assetTool == AssetToolMode.MOVE && controller.activeTransformAxis == TransformAxis.Y,
-                onActivate = { if (controller.assetTool != AssetToolMode.MOVE) controller.toggleAssetTool(AssetToolMode.MOVE); controller.activeTransformAxis = TransformAxis.Y },
-                onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(offsetY = it) } },
-                modifier = Modifier.weight(1f))
-            UnityAxisField("Z", GizmoColors.AxisZ, selNode.offsetZ, 0.03f, -6f..6f, 2,
-                highlighted = controller.assetTool == AssetToolMode.MOVE && controller.activeTransformAxis == TransformAxis.Z,
-                onActivate = { if (controller.assetTool != AssetToolMode.MOVE) controller.toggleAssetTool(AssetToolMode.MOVE); controller.activeTransformAxis = TransformAxis.Z },
-                onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(offsetZ = it) } },
-                modifier = Modifier.weight(1f))
+            UnityAxisField("Top", GizmoColors.TaperAmber, selNode.topTaper, 0.02f, 0.02f..2.2f, 2, false, {},
+                { controller.updateAssetNode(selNode.id) { n -> n.copy(topTaper = it) } }, Modifier.weight(1f))
+            UnityAxisField("Bot", GizmoColors.TaperDeepAmber, selNode.bottomTaper, 0.02f, 0.02f..2.2f, 2, false, {},
+                { controller.updateAssetNode(selNode.id) { n -> n.copy(bottomTaper = it) } }, Modifier.weight(1f))
         }
-    }
 
-    // Full 3D Joint Rotation (X Pitch, Y Twist, Z Bend)
-    val rotActive = controller.assetTool == AssetToolMode.ROTATE || controller.assetTool == AssetToolMode.BEND
-    InspectorTransformSection(
-        icon = StudioIcon.ROTATE,
-        label = "Rotation · Twist",
-        accent = GizmoColors.AxisY,
-        active = rotActive,
-        onClickHeader = {
-            if (controller.assetTool != AssetToolMode.ROTATE) controller.toggleAssetTool(AssetToolMode.ROTATE)
-        },
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            UnityAxisField("X", GizmoColors.AxisX, selNode.rotXDeg, 0.8f, -175f..175f, 0,
-                highlighted = rotActive && controller.activeTransformAxis == TransformAxis.X,
-                onActivate = { if (!rotActive) controller.toggleAssetTool(AssetToolMode.ROTATE); controller.activeTransformAxis = TransformAxis.X },
-                onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(rotXDeg = it) } },
-                modifier = Modifier.weight(1f))
-            UnityAxisField("Y", GizmoColors.AxisY, selNode.rotYDeg, 0.8f, -180f..180f, 0,
-                highlighted = rotActive && controller.activeTransformAxis == TransformAxis.Y,
-                onActivate = { if (!rotActive) controller.toggleAssetTool(AssetToolMode.ROTATE); controller.activeTransformAxis = TransformAxis.Y },
-                onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(rotYDeg = it) } },
-                modifier = Modifier.weight(1f))
-            UnityAxisField("Z", GizmoColors.AxisZ, selNode.rotZDeg, 0.8f, -175f..175f, 0,
-                highlighted = rotActive && controller.activeTransformAxis == TransformAxis.Z,
-                onActivate = { if (!rotActive) controller.toggleAssetTool(AssetToolMode.ROTATE); controller.activeTransformAxis = TransformAxis.Z },
-                onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(rotZDeg = it) } },
-                modifier = Modifier.weight(1f))
+        InspectorDivider()
+
+        // Form Position relative to FIXED Joint (never moves joint or child joints!)
+        InspectorTransformSection(
+            icon = StudioIcon.MOVE,
+            label = "Form Offset",
+            accent = StudioColors.HamptonTerracotta,
+            active = controller.assetTool == AssetToolMode.MOVE,
+            onClickHeader = {
+                if (controller.assetTool != AssetToolMode.MOVE) controller.toggleAssetTool(AssetToolMode.MOVE)
+            },
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                UnityAxisField("X", GizmoColors.AxisX, selNode.shapeOffsetX, 0.03f, -5f..5f, 2,
+                    highlighted = controller.assetTool == AssetToolMode.MOVE && controller.activeTransformAxis == TransformAxis.X,
+                    onActivate = { if (controller.assetTool != AssetToolMode.MOVE) controller.toggleAssetTool(AssetToolMode.MOVE); controller.activeTransformAxis = TransformAxis.X },
+                    onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(shapeOffsetX = it) } },
+                    modifier = Modifier.weight(1f))
+                UnityAxisField("Y", GizmoColors.AxisY, selNode.shapeOffsetY, 0.03f, -5f..5f, 2,
+                    highlighted = controller.assetTool == AssetToolMode.MOVE && controller.activeTransformAxis == TransformAxis.Y,
+                    onActivate = { if (controller.assetTool != AssetToolMode.MOVE) controller.toggleAssetTool(AssetToolMode.MOVE); controller.activeTransformAxis = TransformAxis.Y },
+                    onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(shapeOffsetY = it) } },
+                    modifier = Modifier.weight(1f))
+                UnityAxisField("Z", GizmoColors.AxisZ, selNode.shapeOffsetZ, 0.03f, -5f..5f, 2,
+                    highlighted = controller.assetTool == AssetToolMode.MOVE && controller.activeTransformAxis == TransformAxis.Z,
+                    onActivate = { if (controller.assetTool != AssetToolMode.MOVE) controller.toggleAssetTool(AssetToolMode.MOVE); controller.activeTransformAxis = TransformAxis.Z },
+                    onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(shapeOffsetZ = it) } },
+                    modifier = Modifier.weight(1f))
+            }
+        }
+
+        // Form Rotation relative to FIXED Joint (never rotates child joints!)
+        val rotActive = controller.assetTool == AssetToolMode.ROTATE || controller.assetTool == AssetToolMode.BEND
+        InspectorTransformSection(
+            icon = StudioIcon.ROTATE,
+            label = "Form Rotation",
+            accent = GizmoColors.AxisY,
+            active = rotActive,
+            onClickHeader = {
+                if (controller.assetTool != AssetToolMode.ROTATE) controller.toggleAssetTool(AssetToolMode.ROTATE)
+            },
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                UnityAxisField("X", GizmoColors.AxisX, selNode.shapeRotXDeg, 0.8f, -180f..180f, 0,
+                    highlighted = rotActive && controller.activeTransformAxis == TransformAxis.X,
+                    onActivate = { if (!rotActive) controller.toggleAssetTool(AssetToolMode.ROTATE); controller.activeTransformAxis = TransformAxis.X },
+                    onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(shapeRotXDeg = it) } },
+                    modifier = Modifier.weight(1f))
+                UnityAxisField("Y", GizmoColors.AxisY, selNode.shapeRotYDeg, 0.8f, -180f..180f, 0,
+                    highlighted = rotActive && controller.activeTransformAxis == TransformAxis.Y,
+                    onActivate = { if (!rotActive) controller.toggleAssetTool(AssetToolMode.ROTATE); controller.activeTransformAxis = TransformAxis.Y },
+                    onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(shapeRotYDeg = it) } },
+                    modifier = Modifier.weight(1f))
+                UnityAxisField("Z", GizmoColors.AxisZ, selNode.shapeRotZDeg, 0.8f, -180f..180f, 0,
+                    highlighted = rotActive && controller.activeTransformAxis == TransformAxis.Z,
+                    onActivate = { if (!rotActive) controller.toggleAssetTool(AssetToolMode.ROTATE); controller.activeTransformAxis = TransformAxis.Z },
+                    onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(shapeRotZDeg = it) } },
+                    modifier = Modifier.weight(1f))
+            }
+        }
+
+        StudioCompactTile(
+            icon = StudioIcon.RESET_SMALL,
+            label = "Center Form on Joint",
+            selected = false,
+            accent = StudioColors.TextMuted,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { controller.resetAssetFormTransform(selNode.id) },
+        )
+    } else {
+        // ---- EDITING THE JOINT (Socket / Hinge / Hierarchy) ----
+        InspectorTransformSection(
+            icon = StudioIcon.MOVE,
+            label = "Joint Offset · ${selNode.name}",
+            accent = GizmoColors.AxisX,
+            active = controller.assetTool == AssetToolMode.MOVE,
+            onClickHeader = {
+                if (controller.assetTool != AssetToolMode.MOVE) controller.toggleAssetTool(AssetToolMode.MOVE)
+            },
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                UnityAxisField("X", GizmoColors.AxisX, selNode.offsetX, 0.03f, -6f..6f, 2,
+                    highlighted = controller.assetTool == AssetToolMode.MOVE && controller.activeTransformAxis == TransformAxis.X,
+                    onActivate = { if (controller.assetTool != AssetToolMode.MOVE) controller.toggleAssetTool(AssetToolMode.MOVE); controller.activeTransformAxis = TransformAxis.X },
+                    onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(offsetX = it) } },
+                    modifier = Modifier.weight(1f))
+                UnityAxisField("Y", GizmoColors.AxisY, selNode.offsetY, 0.03f, -6f..6f, 2,
+                    highlighted = controller.assetTool == AssetToolMode.MOVE && controller.activeTransformAxis == TransformAxis.Y,
+                    onActivate = { if (controller.assetTool != AssetToolMode.MOVE) controller.toggleAssetTool(AssetToolMode.MOVE); controller.activeTransformAxis = TransformAxis.Y },
+                    onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(offsetY = it) } },
+                    modifier = Modifier.weight(1f))
+                UnityAxisField("Z", GizmoColors.AxisZ, selNode.offsetZ, 0.03f, -6f..6f, 2,
+                    highlighted = controller.assetTool == AssetToolMode.MOVE && controller.activeTransformAxis == TransformAxis.Z,
+                    onActivate = { if (controller.assetTool != AssetToolMode.MOVE) controller.toggleAssetTool(AssetToolMode.MOVE); controller.activeTransformAxis = TransformAxis.Z },
+                    onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(offsetZ = it) } },
+                    modifier = Modifier.weight(1f))
+            }
+        }
+
+        val rotActive = controller.assetTool == AssetToolMode.ROTATE || controller.assetTool == AssetToolMode.BEND
+        InspectorTransformSection(
+            icon = StudioIcon.ROTATE,
+            label = "Joint Rotation · Twist",
+            accent = GizmoColors.AxisY,
+            active = rotActive,
+            onClickHeader = {
+                if (controller.assetTool != AssetToolMode.ROTATE) controller.toggleAssetTool(AssetToolMode.ROTATE)
+            },
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                UnityAxisField("X", GizmoColors.AxisX, selNode.rotXDeg, 0.8f, -175f..175f, 0,
+                    highlighted = rotActive && controller.activeTransformAxis == TransformAxis.X,
+                    onActivate = { if (!rotActive) controller.toggleAssetTool(AssetToolMode.ROTATE); controller.activeTransformAxis = TransformAxis.X },
+                    onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(rotXDeg = it) } },
+                    modifier = Modifier.weight(1f))
+                UnityAxisField("Y", GizmoColors.AxisY, selNode.rotYDeg, 0.8f, -180f..180f, 0,
+                    highlighted = rotActive && controller.activeTransformAxis == TransformAxis.Y,
+                    onActivate = { if (!rotActive) controller.toggleAssetTool(AssetToolMode.ROTATE); controller.activeTransformAxis = TransformAxis.Y },
+                    onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(rotYDeg = it) } },
+                    modifier = Modifier.weight(1f))
+                UnityAxisField("Z", GizmoColors.AxisZ, selNode.rotZDeg, 0.8f, -175f..175f, 0,
+                    highlighted = rotActive && controller.activeTransformAxis == TransformAxis.Z,
+                    onActivate = { if (!rotActive) controller.toggleAssetTool(AssetToolMode.ROTATE); controller.activeTransformAxis = TransformAxis.Z },
+                    onValueChange = { controller.updateAssetNode(selNode.id) { n -> n.copy(rotZDeg = it) } },
+                    modifier = Modifier.weight(1f))
+            }
+        }
+
+        InspectorDivider()
+
+        // Pivot hinge presets (moves Joint inside stationary Form)
+        InspectorTransformSection(
+            icon = StudioIcon.TARGET_PICK,
+            label = "Pivot Hinge",
+            accent = pivotAccent,
+            active = controller.assetTool == AssetToolMode.PIVOT,
+            onClickHeader = {
+                if (controller.assetTool != AssetToolMode.PIVOT) controller.toggleAssetTool(AssetToolMode.PIVOT)
+            },
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                StudioOptionChip("Base", abs(selNode.pivotY + 0.5f) < 0.05f, pivotAccent, Modifier.weight(1f)) {
+                    controller.pushAssetUndo()
+                    controller.setAssetNodePivot(selNode.id, newPivotX = 0f, newPivotY = -0.5f, newPivotZ = 0f, keepVolumeStationary = true)
+                }
+                StudioOptionChip("Center", abs(selNode.pivotY) < 0.05f && abs(selNode.pivotX) < 0.05f, pivotAccent, Modifier.weight(1f)) {
+                    controller.pushAssetUndo()
+                    controller.setAssetNodePivot(selNode.id, newPivotX = 0f, newPivotY = 0f, newPivotZ = 0f, keepVolumeStationary = true)
+                }
+                StudioOptionChip("Top", abs(selNode.pivotY - 0.5f) < 0.05f, pivotAccent, Modifier.weight(1f)) {
+                    controller.pushAssetUndo()
+                    controller.setAssetNodePivot(selNode.id, newPivotX = 0f, newPivotY = 0.5f, newPivotZ = 0f, keepVolumeStationary = true)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                UnityAxisField("PX", GizmoColors.AxisX, selNode.pivotX, 0.02f, -2f..2f, 2, false, {},
+                    { controller.setAssetNodePivot(selNode.id, newPivotX = it, keepVolumeStationary = true) }, Modifier.weight(1f))
+                UnityAxisField("PY", GizmoColors.AxisY, selNode.pivotY, 0.02f, -2f..2f, 2, false, {},
+                    { controller.setAssetNodePivot(selNode.id, newPivotY = it, keepVolumeStationary = true) }, Modifier.weight(1f))
+                UnityAxisField("PZ", GizmoColors.AxisZ, selNode.pivotZ, 0.02f, -2f..2f, 2, false, {},
+                    { controller.setAssetNodePivot(selNode.id, newPivotZ = it, keepVolumeStationary = true) }, Modifier.weight(1f))
+            }
         }
     }
 

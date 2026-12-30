@@ -77,7 +77,19 @@ private enum class CanvasDragAction {
     ASSET_MOVE_NODE,
     ASSET_ROTATE_NODE,
     ASSET_BEND_NODE,
+    ASSET_MOVE_FORM,
+    ASSET_ROTATE_FORM,
 }
+
+private data class AssetFormHitTarget(
+    val nodeId: String,
+    val centerCanvas: Offset,
+    val segments: List<Pair<Offset, Offset>>,
+    val minX: Float,
+    val maxX: Float,
+    val minY: Float,
+    val maxY: Float,
+)
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -97,6 +109,7 @@ fun StudioCanvasViewport(
     val livePlanePs = remember { ArrayList<Float>(128) }
     val frameHitTargets = remember { ArrayList<CanvasGizmoHitTarget>(32) }
     val assetJointHits = remember { ArrayList<CanvasGizmoHitTarget>(32) }
+    val assetFormHits = remember { ArrayList<AssetFormHitTarget>(32) }
     val pickableBodyJointHits = remember { ArrayList<CanvasGizmoHitTarget>(32) }
 
     var liveTick by remember { mutableIntStateOf(0) }
@@ -355,6 +368,7 @@ fun StudioCanvasViewport(
                                         canvasPos = canvasPos,
                                         sculptTargets = frameHitTargets,
                                         jointTargets = assetJointHits,
+                                        formTargets = assetFormHits,
                                         onPickedSculpt = { kind, dir ->
                                             activeSculptHandle = kind
                                             activeSculptDir2D = dir
@@ -592,6 +606,26 @@ fun StudioCanvasViewport(
                                     }
                                 }
 
+                                CanvasDragAction.ASSET_MOVE_FORM -> {
+                                    val nid = activeAssetNodeId ?: controller.assetSelectedNodeId
+                                    if (nid != null) {
+                                        controller.moveAssetFormAroundJoint3D(nid, dxCanvas, dyCanvas, activeAssetAxis, PAPER_ASPECT)
+                                    }
+                                }
+
+                                CanvasDragAction.ASSET_ROTATE_FORM -> {
+                                    val nid = activeAssetNodeId ?: controller.assetSelectedNodeId
+                                    if (nid != null) {
+                                        controller.rotateAssetFormAroundJoint3D(
+                                            nodeId = nid,
+                                            deltaCanvasX = dxCanvas,
+                                            deltaCanvasY = dyCanvas,
+                                            axis = activeAssetAxis ?: controller.activeTransformAxis ?: TransformAxis.Y,
+                                            freeBendMode = controller.assetTool == AssetToolMode.BEND && activeAssetAxis == null,
+                                        )
+                                    }
+                                }
+
                                 CanvasDragAction.NONE -> Unit
                             }
                             change.consume()
@@ -604,6 +638,7 @@ fun StudioCanvasViewport(
 
             frameHitTargets.clear()
             assetJointHits.clear()
+            assetFormHits.clear()
             pickableBodyJointHits.clear()
 
             val cx = size.width * 0.5f
@@ -635,6 +670,7 @@ fun StudioCanvasViewport(
                             textMeasurer = textMeasurer,
                             outSculptTargets = frameHitTargets,
                             outJointTargets = assetJointHits,
+                            outFormTargets = assetFormHits,
                         )
                     } else {
                         drawSceneStudioContents(
@@ -671,6 +707,7 @@ private fun beginAssetEditorDrag(
     canvasPos: Offset,
     sculptTargets: List<CanvasGizmoHitTarget>,
     jointTargets: List<CanvasGizmoHitTarget>,
+    formTargets: List<AssetFormHitTarget>,
     onPickedSculpt: (SculptHandleKind, Offset) -> Unit,
     onPickedAxis: (TransformAxis?) -> Unit,
     onPickedNode: (String) -> Unit,
@@ -684,12 +721,13 @@ private fun beginAssetEditorDrag(
         }
         if (hitSculpt?.sculptHandle != null) {
             controller.pushAssetUndo()
+            controller.setAssetTarget(AssetEditTarget.FORM)
             onPickedSculpt(hitSculpt.sculptHandle, hitSculpt.dir2D)
             return CanvasDragAction.ASSET_SCULPT_HANDLE
         }
     }
 
-    // 2. Check 3D Move Arrows / Rotate-Twist-Bend Gimbal Ring Knobs on selected joint!
+    // 2. Check 3D Move Arrows / Rotate-Twist-Bend Gimbal Ring Knobs on the active target (JOINT or FORM)!
     if (controller.assetTool == AssetToolMode.MOVE ||
         controller.assetTool == AssetToolMode.ROTATE ||
         controller.assetTool == AssetToolMode.BEND
@@ -703,69 +741,138 @@ private fun beginAssetEditorDrag(
             controller.activeTransformAxis = hitGizmo.axis
             onPickedAxis(hitGizmo.axis)
             onPickedNode(selId)
+            val editingForm = controller.assetEditTarget == AssetEditTarget.FORM
             return when (controller.assetTool) {
-                AssetToolMode.MOVE -> CanvasDragAction.ASSET_MOVE_NODE
-                AssetToolMode.ROTATE -> CanvasDragAction.ASSET_ROTATE_NODE
-                else -> CanvasDragAction.ASSET_BEND_NODE
+                AssetToolMode.MOVE -> if (editingForm) CanvasDragAction.ASSET_MOVE_FORM else CanvasDragAction.ASSET_MOVE_NODE
+                AssetToolMode.ROTATE -> if (editingForm) CanvasDragAction.ASSET_ROTATE_FORM else CanvasDragAction.ASSET_ROTATE_NODE
+                else -> if (editingForm) CanvasDragAction.ASSET_ROTATE_FORM else CanvasDragAction.ASSET_BEND_NODE
             }
         }
     }
 
-    // 3. If Pivot tool is active, dragging anywhere slides the selected part's hinge in 3D!
-    if (controller.assetTool == AssetToolMode.PIVOT) {
-        val hitJoint = jointTargets.firstOrNull {
-            it.jointId != null && hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y) <= it.hitRadiusPx * 1.4f
-        }
-        val targetId = hitJoint?.jointId ?: controller.assetSelectedNodeId
-        if (targetId != null) {
-            controller.pushAssetUndo()
-            controller.selectAssetNode(targetId)
-            onPickedNode(targetId)
-            return CanvasDragAction.ASSET_MOVE_PIVOT
-        }
-    }
-
-    // 4. Check joint balls
-    val hitJoint = jointTargets.firstOrNull {
-        it.jointId != null && hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y) <= it.hitRadiusPx * 1.3f
-    }
+    // 3. Check Joint balls (tight radius so tapping the surrounding Form selects Form cleanly!)
+    val hitJoint = jointTargets.minByOrNull { hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y) }
+        ?.takeIf { it.jointId != null && hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y) <= it.hitRadiusPx }
     if (hitJoint?.jointId != null) {
         val jid = hitJoint.jointId
         return when (controller.assetTool) {
             AssetToolMode.PULL_JOINT -> {
                 val newId = controller.pullOutNewAssetChildJoint(jid)
+                controller.selectAssetNode(newId, AssetEditTarget.JOINT)
                 onPickedAxis(TransformAxis.ALL)
                 onPickedNode(newId)
                 CanvasDragAction.ASSET_MOVE_NODE
             }
+            AssetToolMode.PIVOT -> {
+                controller.pushAssetUndo()
+                controller.selectAssetNode(jid, AssetEditTarget.JOINT)
+                onPickedNode(jid)
+                CanvasDragAction.ASSET_MOVE_PIVOT
+            }
             AssetToolMode.MOVE -> {
                 controller.pushAssetUndo()
-                controller.selectAssetNode(jid)
+                controller.selectAssetNode(jid, AssetEditTarget.JOINT)
                 onPickedAxis(TransformAxis.ALL)
                 onPickedNode(jid)
                 CanvasDragAction.ASSET_MOVE_NODE
             }
             AssetToolMode.ROTATE -> {
                 controller.pushAssetUndo()
-                controller.selectAssetNode(jid)
+                controller.selectAssetNode(jid, AssetEditTarget.JOINT)
                 onPickedAxis(controller.activeTransformAxis ?: TransformAxis.Y)
                 onPickedNode(jid)
                 CanvasDragAction.ASSET_ROTATE_NODE
             }
             AssetToolMode.BEND -> {
                 controller.pushAssetUndo()
-                controller.selectAssetNode(jid)
+                controller.selectAssetNode(jid, AssetEditTarget.JOINT)
                 onPickedAxis(null)
                 onPickedNode(jid)
                 CanvasDragAction.ASSET_BEND_NODE
             }
             else -> {
-                controller.selectAssetNode(jid)
+                controller.selectAssetNode(jid, AssetEditTarget.JOINT)
                 CanvasDragAction.NONE
             }
         }
     }
+
+    // 4. Check 3D Form bodies (tapping ANYWHERE on a form selects FORM -> edits ONLY the 3D form around its fixed joint!)
+    val hitForm = findHitAssetForm(canvasPos, formTargets)
+    if (hitForm != null) {
+        val fid = hitForm.nodeId
+        val wasAlreadySelectedForm = controller.assetSelectedNodeId == fid && controller.assetEditTarget == AssetEditTarget.FORM
+        controller.selectAssetNode(fid, AssetEditTarget.FORM)
+        onPickedNode(fid)
+        return when (controller.assetTool) {
+            AssetToolMode.MOVE -> {
+                if (wasAlreadySelectedForm) {
+                    controller.pushAssetUndo()
+                    onPickedAxis(TransformAxis.ALL)
+                    CanvasDragAction.ASSET_MOVE_FORM
+                } else CanvasDragAction.NONE
+            }
+            AssetToolMode.ROTATE -> {
+                if (wasAlreadySelectedForm) {
+                    controller.pushAssetUndo()
+                    onPickedAxis(controller.activeTransformAxis ?: TransformAxis.Y)
+                    CanvasDragAction.ASSET_ROTATE_FORM
+                } else CanvasDragAction.NONE
+            }
+            AssetToolMode.BEND -> {
+                if (wasAlreadySelectedForm) {
+                    controller.pushAssetUndo()
+                    onPickedAxis(null)
+                    CanvasDragAction.ASSET_ROTATE_FORM
+                } else CanvasDragAction.NONE
+            }
+            AssetToolMode.PIVOT -> {
+                controller.pushAssetUndo()
+                CanvasDragAction.ASSET_MOVE_PIVOT
+            }
+            else -> CanvasDragAction.NONE
+        }
+    }
+
+    // 5. Fallback for Pivot drag anywhere on canvas
+    if (controller.assetTool == AssetToolMode.PIVOT) {
+        val selId = controller.assetSelectedNodeId
+        if (selId != null) {
+            controller.pushAssetUndo()
+            onPickedNode(selId)
+            return CanvasDragAction.ASSET_MOVE_PIVOT
+        }
+    }
+
     return CanvasDragAction.FINGER_ORBIT_VIEW
+}
+
+private fun findHitAssetForm(canvasPos: Offset, forms: List<AssetFormHitTarget>): AssetFormHitTarget? {
+    var bestEdgeHit: AssetFormHitTarget? = null
+    var bestEdgeDist = 26f
+    for (f in forms) {
+        for ((a, b) in f.segments) {
+            val d = pointToSegmentDist(canvasPos, a, b)
+            if (d < bestEdgeDist) {
+                bestEdgeDist = d
+                bestEdgeHit = f
+            }
+        }
+    }
+    if (bestEdgeHit != null) return bestEdgeHit
+
+    return forms
+        .filter { canvasPos.x in (it.minX - 8f)..(it.maxX + 8f) && canvasPos.y in (it.minY - 8f)..(it.maxY + 8f) }
+        .minByOrNull { hypot(canvasPos.x - it.centerCanvas.x, canvasPos.y - it.centerCanvas.y) }
+}
+
+private fun pointToSegmentDist(p: Offset, a: Offset, b: Offset): Float {
+    val abx = b.x - a.x
+    val aby = b.y - a.y
+    val lenSq = abx * abx + aby * aby
+    if (lenSq < 1e-4f) return hypot(p.x - a.x, p.y - a.y)
+    val t = (((p.x - a.x) * abx + (p.y - a.y) * aby) / lenSq).coerceIn(0f, 1f)
+    return hypot(p.x - (a.x + abx * t), p.y - (a.y + aby * t))
 }
 
 private fun DrawScope.drawFullScreenAssetEditorScene(
@@ -774,9 +881,11 @@ private fun DrawScope.drawFullScreenAssetEditorScene(
     textMeasurer: TextMeasurer,
     outSculptTargets: MutableList<CanvasGizmoHitTarget>,
     outJointTargets: MutableList<CanvasGizmoHitTarget>,
+    outFormTargets: MutableList<AssetFormHitTarget>,
 ) {
     val solved = controller.solvedEditingAsset
     val selId = controller.assetSelectedNodeId
+    val selTarget = controller.assetEditTarget
 
     // Bone links (only when both endpoints are visible)
     val nodesById = solved.blueprint.nodes.associateBy { it.id }
@@ -794,22 +903,58 @@ private fun DrawScope.drawFullScreenAssetEditorScene(
         )
     }
 
-    // Tapered Hampton Volumes (respecting node.visible!)
+    // Tapered Hampton Volumes (respecting node.visible!) + collect 2D hit-test bounds for click-to-select Form!
     for (node in solved.blueprint.nodes) {
         if (!node.visible) continue
         val frame = solved.framesByNodeId[node.id] ?: continue
         val isSel = node.id == selId
-        drawCustomFormPart(
-            node = node,
-            frame = frame,
-            cam = cam,
-            color = if (isSel) StudioColors.HamptonTerracotta else StudioColors.TealForm,
-            strokeWidth = if (isSel) 3.4f else 2.2f,
-            alpha = if (node.locked) 0.55f else 0.95f,
-        )
+        val isSelForm = isSel && selTarget == AssetEditTarget.FORM
+        val color = when {
+            isSelForm -> StudioColors.HamptonTerracotta
+            isSel -> StudioColors.HamptonTerracotta.copy(alpha = 0.72f)
+            else -> StudioColors.TealForm
+        }
+        val sw = when {
+            isSelForm -> 3.8f
+            isSel -> 2.6f
+            else -> 2.1f
+        }
+        val alpha = when {
+            node.locked -> 0.50f
+            isSelForm -> 1.0f
+            isSel -> 0.78f
+            else -> 0.90f
+        }
+
+        val polylines = CustomFormKinematics.buildPartWireframePolylines(node, frame)
+        val segs2D = ArrayList<Pair<Offset, Offset>>(32)
+        var minX = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (poly in polylines) {
+            for (i in 0 until poly.size - 1) {
+                val seg = cam.projectClippedSegment(poly[i], poly[i + 1]) ?: continue
+                val p1 = Offset(seg.first.x * PAPER_W, seg.first.y * PAPER_H)
+                val p2 = Offset(seg.second.x * PAPER_W, seg.second.y * PAPER_H)
+                drawLine(color = color.copy(alpha = alpha), start = p1, end = p2, strokeWidth = sw, cap = StrokeCap.Round)
+                segs2D.add(p1 to p2)
+                minX = minOf(minX, p1.x, p2.x); maxX = maxOf(maxX, p1.x, p2.x)
+                minY = minOf(minY, p1.y, p2.y); maxY = maxOf(maxY, p1.y, p2.y)
+            }
+        }
+        if (segs2D.isNotEmpty() && minX.isFinite()) {
+            val cProj = cam.project(frame.localPointToWorld(node.meshCenterOffsetLocal()))
+            val center2D = if (cProj.isInFrontOfCamera) {
+                Offset(cProj.normalized2D.x * PAPER_W, cProj.normalized2D.y * PAPER_H)
+            } else {
+                Offset((minX + maxX) * 0.5f, (minY + maxY) * 0.5f)
+            }
+            outFormTargets.add(AssetFormHitTarget(node.id, center2D, segs2D, minX, maxX, minY, maxY))
+        }
     }
 
-    // Joint balls (clickable to select / pull out new child joints!)
+    // Joint balls (clickable to select JOINT cleanly!)
     for (node in solved.blueprint.nodes) {
         if (!node.visible) continue
         val frame = solved.framesByNodeId[node.id] ?: continue
@@ -817,23 +962,58 @@ private fun DrawScope.drawFullScreenAssetEditorScene(
         if (!pr.isInFrontOfCamera) continue
         val pt = Offset(pr.normalized2D.x * PAPER_W, pr.normalized2D.y * PAPER_H)
         val isSel = node.id == selId
+        val isSelJoint = isSel && selTarget == AssetEditTarget.JOINT
+        if (isSelJoint) {
+            drawCircle(color = Color(0xFF06B6D4).copy(alpha = 0.25f), radius = 21f, center = pt)
+            drawCircle(color = Color(0xFF06B6D4), radius = 21f, center = pt, style = Stroke(width = 2.6f))
+        }
         drawCircle(
             color = when {
                 node.locked -> Color(0xFF64748B)
-                isSel -> StudioColors.WarningAmber
+                isSelJoint -> StudioColors.WarningAmber
+                isSel -> StudioColors.BalancedGreen.copy(alpha = 0.85f)
                 else -> StudioColors.BalancedGreen
             },
-            radius = if (isSel) 13f else 9.5f,
+            radius = if (isSelJoint) 13f else 9.5f,
             center = pt,
         )
-        drawCircle(color = Color.White, radius = if (isSel) 13f else 9.5f, center = pt, style = Stroke(width = 2.4f))
-        outJointTargets.add(CanvasGizmoHitTarget(jointId = node.id, canvasPos = pt, hitRadiusPx = 38f))
+        drawCircle(color = Color.White, radius = if (isSelJoint) 13f else 9.5f, center = pt, style = Stroke(width = 2.4f))
+        outJointTargets.add(CanvasGizmoHitTarget(jointId = node.id, canvasPos = pt, hitRadiusPx = 28f))
     }
 
-    // Live On-Part S-Pen Sculpt Handles, Pivot Crosshair, or 3D Move/Rotate/Twist Gimbal on selected part!
+    // Live Gizmos anchored to whichever target is selected: JOINT (at joint ball) or FORM (at form center)!
     val selNode = controller.selectedAssetNode()
     val selFrame = selNode?.let { solved.framesByNodeId[it.id] }
     if (selNode != null && selNode.visible && !selNode.locked && selFrame != null) {
+        val editingForm = selTarget == AssetEditTarget.FORM
+        val formCenterWorld = selFrame.localPointToWorld(selNode.meshCenterOffsetLocal())
+        if (editingForm) {
+            val jProj = cam.project(selFrame.position)
+            val fProj = cam.project(formCenterWorld)
+            if (jProj.isInFrontOfCamera && fProj.isInFrontOfCamera) {
+                drawLine(
+                    color = GizmoColors.TaperAmber.copy(alpha = 0.7f),
+                    start = Offset(jProj.normalized2D.x * PAPER_W, jProj.normalized2D.y * PAPER_H),
+                    end = Offset(fProj.normalized2D.x * PAPER_W, fProj.normalized2D.y * PAPER_H),
+                    strokeWidth = 2.2f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f)),
+                )
+            }
+        }
+
+        val gizmoPivot = if (editingForm) formCenterWorld else selFrame.position
+        val gizmoPrefix = if (editingForm) "Form · " else "Joint · "
+        val gizmoPos = if (editingForm) {
+            Vec3(selNode.shapeOffsetX, selNode.shapeOffsetY, selNode.shapeOffsetZ)
+        } else {
+            Vec3(selNode.offsetX, selNode.offsetY, selNode.offsetZ)
+        }
+        val gizmoRot = if (editingForm) {
+            EulerAngles(selNode.shapeRotXDeg, selNode.shapeRotYDeg, selNode.shapeRotZDeg)
+        } else {
+            EulerAngles(selNode.rotXDeg, selNode.rotYDeg, selNode.rotZDeg)
+        }
+
         when (controller.assetTool) {
             AssetToolMode.SCULPT -> drawAssetPartSculptHandles(
                 node = selNode,
@@ -855,38 +1035,38 @@ private fun DrawScope.drawFullScreenAssetEditorScene(
             AssetToolMode.MOVE -> drawUnity3DGizmo(
                 mode = SceneToolMode.MOVE,
                 activeAxis = controller.activeTransformAxis ?: TransformAxis.ALL,
-                pivotWorld = selFrame.position,
+                pivotWorld = gizmoPivot,
                 basisRight = selFrame.right,
                 basisUp = selFrame.up,
                 basisForward = selFrame.forward,
                 gizmoScale = 0.65f,
-                posDisplay = Vec3(selNode.offsetX, selNode.offsetY, selNode.offsetZ),
-                rotDisplay = EulerAngles(selNode.rotXDeg, selNode.rotYDeg, selNode.rotZDeg),
+                posDisplay = gizmoPos,
+                rotDisplay = gizmoRot,
                 scaleDisplay = 1f,
                 cam = cam,
                 paperW = PAPER_W,
                 paperH = PAPER_H,
                 textMeasurer = textMeasurer,
                 outTargets = outSculptTargets,
-                badgePrefix = "${selNode.name} ",
+                badgePrefix = gizmoPrefix,
             )
             AssetToolMode.ROTATE, AssetToolMode.BEND -> drawUnity3DGizmo(
                 mode = SceneToolMode.ROTATE,
                 activeAxis = controller.activeTransformAxis ?: if (controller.assetTool == AssetToolMode.ROTATE) TransformAxis.Y else TransformAxis.Z,
-                pivotWorld = selFrame.position,
+                pivotWorld = gizmoPivot,
                 basisRight = selFrame.right,
                 basisUp = selFrame.up,
                 basisForward = selFrame.forward,
                 gizmoScale = 0.62f,
-                posDisplay = Vec3(selNode.offsetX, selNode.offsetY, selNode.offsetZ),
-                rotDisplay = EulerAngles(selNode.rotXDeg, selNode.rotYDeg, selNode.rotZDeg),
+                posDisplay = gizmoPos,
+                rotDisplay = gizmoRot,
                 scaleDisplay = 1f,
                 cam = cam,
                 paperW = PAPER_W,
                 paperH = PAPER_H,
                 textMeasurer = textMeasurer,
                 outTargets = outSculptTargets,
-                badgePrefix = "${selNode.name} ",
+                badgePrefix = gizmoPrefix,
             )
             else -> Unit
         }
