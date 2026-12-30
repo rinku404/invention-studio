@@ -50,9 +50,8 @@ fun InventionStudioApp(
         )
     }
 
-    var showCharacterDialog by remember { mutableStateOf(false) }
+    var editingCharLayerId by remember { mutableStateOf<String?>(null) }
     var showSettingsDialog by remember { mutableStateOf(false) }
-    var showProjectsDialog by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(appUpdater) {
@@ -79,17 +78,17 @@ fun InventionStudioApp(
                 StudioHudOverlay(
                     controller = controller,
                     appUpdater = appUpdater,
-                    onOpenCharacterEditor = { showCharacterDialog = true },
+                    onOpenCharacterEditor = { charLayerId -> editingCharLayerId = charLayerId },
                     onOpenSettings = { showSettingsDialog = true },
-                    onOpenProjects = { showProjectsDialog = true },
                     onOpenUpdates = { showUpdateDialog = true },
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                if (showCharacterDialog) {
+                editingCharLayerId?.let { targetCharId ->
                     CharacterEditorDialog(
                         controller = controller,
-                        onDismiss = { showCharacterDialog = false },
+                        charLayerId = targetCharId,
+                        onDismiss = { editingCharLayerId = null },
                     )
                 }
 
@@ -97,13 +96,6 @@ fun InventionStudioApp(
                     SettingsDialog(
                         controller = controller,
                         onDismiss = { showSettingsDialog = false },
-                    )
-                }
-
-                if (showProjectsDialog) {
-                    ProjectsDialog(
-                        controller = controller,
-                        onDismiss = { showProjectsDialog = false },
                     )
                 }
 

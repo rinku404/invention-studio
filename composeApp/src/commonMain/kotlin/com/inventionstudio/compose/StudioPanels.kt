@@ -10,19 +10,31 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,22 +54,19 @@ import kotlin.math.sin
 fun StudioHudOverlay(
     controller: StudioController,
     appUpdater: AppUpdater,
-    onOpenCharacterEditor: () -> Unit,
+    onOpenCharacterEditor: (charLayerId: String) -> Unit,
     onOpenSettings: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onOpenProjects: () -> Unit,
     onOpenUpdates: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val canvasState by controller.canvasController.stateFlow.collectAsState()
     val updateState by appUpdater.state.collectAsState()
+    var layersExpanded by remember { mutableStateOf(false) }
 
-    val isPenSelected = controller.stage == StudioStage.HAND_DRAW && !canvasState.isEraserActive
-    val isEraserSelected = controller.stage == StudioStage.HAND_DRAW && canvasState.isEraserActive
-    val isAdjustSelected = controller.stage != StudioStage.HAND_DRAW
-    val hasStrokes = canvasState.layers.any { it.strokes.isNotEmpty() }
+    val activeItem = controller.activeItem()
+    val hasStrokes = controller.hasActiveSketchStrokes()
 
     Box(modifier = modifier.fillMaxSize().padding(12.dp)) {
-        // 1. Minimal Focused Top-Left Control Bar
+        // 1. Minimal Top-Left Bar: Pen | Eraser | Adjust · Pose to Sketch · (Clear)
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -69,7 +78,6 @@ fun StudioHudOverlay(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Core Tools: Pen | Eraser | Adjust Overlay
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
@@ -80,68 +88,50 @@ fun StudioHudOverlay(
                 StudioChipButton(
                     text = "Pen",
                     accent = StudioColors.ColEraseBlue,
-                    selected = isPenSelected,
+                    selected = controller.toolMode == StudioToolMode.PEN,
                     onClick = { controller.selectPenMode() },
                 )
                 StudioChipButton(
                     text = "Eraser",
                     accent = StudioColors.HamptonRed,
-                    selected = isEraserSelected,
+                    selected = controller.toolMode == StudioToolMode.ERASER,
                     onClick = { controller.selectEraserMode() },
                 )
                 StudioChipButton(
                     text = "Adjust",
                     accent = StudioColors.HamptonViolet,
-                    selected = isAdjustSelected,
-                    onClick = { controller.selectAdjustOverlayMode() },
+                    selected = controller.toolMode == StudioToolMode.ADJUST,
+                    onClick = { controller.selectAdjustMode() },
                 )
             }
 
             VerticalHairline()
 
-            // Character Proportions Picker
-            StudioChipButton(
-                text = "${controller.activeBlueprint.name} ▾",
-                accent = StudioColors.HamptonTerracotta,
-                selected = false,
-                onClick = onOpenCharacterEditor,
-            )
-
-            VerticalHairline()
-
-            // Fit Overlay to Sketch + Morph Drawing to Character Proportions
             if (controller.isAiBusy) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
-                    color = StudioColors.ColEraseBlue,
+                    color = StudioColors.BalancedGreen,
                 )
             }
             StudioChipButton(
-                text = "Fit Overlay",
-                accent = StudioColors.ColEraseBlue,
-                selected = false,
-                onClick = { controller.requestFitWireframeToGesture() },
-            )
-            StudioChipButton(
-                text = "Morph Sketch",
+                text = "Pose to Sketch",
                 accent = StudioColors.BalancedGreen,
                 selected = false,
-                onClick = { controller.morphDrawingToOverlay() },
+                onClick = { controller.poseActiveCharacterToSketch() },
             )
 
             if (hasStrokes) {
-                VerticalHairline()
                 StudioChipButton(
                     text = "Clear",
                     accent = StudioColors.TextMuted,
                     selected = false,
-                    onClick = { controller.clearActiveDrawing() },
+                    onClick = { controller.clearActiveSketch() },
                 )
             }
         }
 
-        // 2. Tiny Top-Right Utility Pair (Self-Update + Settings)
+        // 2. Tiny Top-Right Utility Pair: Update + Settings
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -177,7 +167,17 @@ fun StudioHudOverlay(
             }
         }
 
-        // 3. Subtle 1-Second Corner Toast Pill for S-Pen & Morph Feedback
+        // 3. Bottom-Left ibisPaint-Style Collapsible Folder & Layer Dock
+        IbisLayerDock(
+            controller = controller,
+            activeItem = activeItem,
+            expanded = layersExpanded,
+            onToggleExpanded = { layersExpanded = !layersExpanded },
+            onPickCharacterForLayer = onOpenCharacterEditor,
+            modifier = Modifier.align(Alignment.BottomStart),
+        )
+
+        // 4. Subtle 1-Second Corner Toast Pill
         AnimatedVisibility(
             visible = controller.toastMessage != null,
             enter = fadeIn(),
@@ -208,6 +208,401 @@ fun StudioHudOverlay(
 }
 
 @Composable
+private fun IbisLayerDock(
+    controller: StudioController,
+    activeItem: StudioLayerItem?,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onPickCharacterForLayer: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = Alignment.Start,
+    ) {
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .width(360.dp)
+                    .heightIn(max = 420.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(StudioColors.PanelBg)
+                    .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(14.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Header: + Folder | + Sketch | + 3D Char
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Layers",
+                        color = StudioColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        StudioChipButton(
+                            text = "+ Folder",
+                            accent = StudioColors.HamptonTerracotta,
+                            selected = false,
+                            onClick = { controller.createCharacterFolder() },
+                        )
+                        StudioChipButton(
+                            text = "+ Sketch",
+                            accent = StudioColors.ColEraseBlue,
+                            selected = false,
+                            onClick = { controller.addSketchLayer() },
+                        )
+                        StudioChipButton(
+                            text = "+ 3D",
+                            accent = StudioColors.HamptonViolet,
+                            selected = false,
+                            onClick = { controller.addCharacter3DLayer() },
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = StudioColors.PanelBorder)
+
+                // ibisPaint top-to-bottom folder tree (highest render order on top)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val rootTopFirst = controller.layerTree.reversed()
+                    rootTopFirst.forEachIndexed { idx, rootItem ->
+                        when (rootItem) {
+                            is LayerFolderItem -> {
+                                FolderRowCard(
+                                    folder = rootItem,
+                                    isSelected = controller.activeItemId == rootItem.id,
+                                    canMoveUp = idx > 0,
+                                    canMoveDown = idx < rootTopFirst.lastIndex,
+                                    canDelete = controller.layerTree.size > 1,
+                                    onSelect = { controller.selectLayerItem(rootItem.id) },
+                                    onToggleExpand = { controller.toggleFolderExpanded(rootItem.id) },
+                                    onToggleVisible = { controller.toggleItemVisibility(rootItem.id) },
+                                    onMoveUp = { controller.moveItemUp(rootItem.id) },
+                                    onMoveDown = { controller.moveItemDown(rootItem.id) },
+                                    onDelete = { controller.deleteItem(rootItem.id) },
+                                )
+                                if (rootItem.expanded) {
+                                    val childrenTopFirst = rootItem.children.reversed()
+                                    childrenTopFirst.forEachIndexed { cIdx, child ->
+                                        LeafLayerCard(
+                                            item = child,
+                                            indented = true,
+                                            isSelected = controller.activeItemId == child.id,
+                                            canMoveUp = cIdx > 0,
+                                            canMoveDown = cIdx < childrenTopFirst.lastIndex,
+                                            controller = controller,
+                                            onSelect = { controller.selectLayerItem(child.id) },
+                                            onToggleVisible = { controller.toggleItemVisibility(child.id) },
+                                            onMoveUp = { controller.moveItemUp(child.id) },
+                                            onMoveDown = { controller.moveItemDown(child.id) },
+                                            onDelete = { controller.deleteItem(child.id) },
+                                            onOpacityChange = { controller.setItemOpacity(child.id, it) },
+                                            onPickCharacter = { onPickCharacterForLayer(child.id) },
+                                        )
+                                    }
+                                }
+                            }
+
+                            is SketchLayerItem, is Character3DLayerItem -> {
+                                LeafLayerCard(
+                                    item = rootItem,
+                                    indented = false,
+                                    isSelected = controller.activeItemId == rootItem.id,
+                                    canMoveUp = idx > 0,
+                                    canMoveDown = idx < rootTopFirst.lastIndex,
+                                    controller = controller,
+                                    onSelect = { controller.selectLayerItem(rootItem.id) },
+                                    onToggleVisible = { controller.toggleItemVisibility(rootItem.id) },
+                                    onMoveUp = { controller.moveItemUp(rootItem.id) },
+                                    onMoveDown = { controller.moveItemDown(rootItem.id) },
+                                    onDelete = { controller.deleteItem(rootItem.id) },
+                                    onOpacityChange = { controller.setItemOpacity(rootItem.id, it) },
+                                    onPickCharacter = { onPickCharacterForLayer(rootItem.id) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact Bottom-Left Pill: active layer dot + name + quick eye toggle + Layers toggle
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(StudioColors.PanelBg)
+                .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(14.dp))
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            val dotColor = when (activeItem) {
+                is Character3DLayerItem -> StudioColors.HamptonViolet
+                is LayerFolderItem -> StudioColors.HamptonTerracotta
+                else -> StudioColors.ColEraseBlue
+            }
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Text(
+                text = activeItem?.name ?: "Layer",
+                color = StudioColors.TextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 130.dp),
+            )
+            if (activeItem != null) {
+                SmallIconChip(
+                    text = if (activeItem.visible) "👁" else "—",
+                    active = activeItem.visible,
+                    onClick = { controller.toggleItemVisibility(activeItem.id) },
+                )
+            }
+            StudioChipButton(
+                text = if (expanded) "Layers ▼" else "Layers ▲",
+                accent = StudioColors.HamptonViolet,
+                selected = expanded,
+                onClick = onToggleExpanded,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FolderRowCard(
+    folder: LayerFolderItem,
+    isSelected: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    canDelete: Boolean,
+    onSelect: () -> Unit,
+    onToggleExpand: () -> Unit,
+    onToggleVisible: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isSelected) Color(0xFF2E2A24) else StudioColors.PanelElevated)
+            .border(
+                width = 1.dp,
+                color = if (isSelected) StudioColors.HamptonTerracotta else StudioColors.PanelBorder,
+                shape = RoundedCornerShape(10.dp),
+            )
+            .clickable(onClick = onSelect)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        SmallIconChip(
+            text = if (folder.expanded) "▼" else "▶",
+            active = true,
+            onClick = onToggleExpand,
+        )
+        SmallIconChip(
+            text = if (folder.visible) "👁" else "—",
+            active = folder.visible,
+            onClick = onToggleVisible,
+        )
+        Text(
+            text = "📁 ${folder.name} (${folder.children.size})",
+            color = StudioColors.TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        SmallIconChip(text = "▲", active = canMoveUp, enabled = canMoveUp, onClick = onMoveUp)
+        SmallIconChip(text = "▼", active = canMoveDown, enabled = canMoveDown, onClick = onMoveDown)
+        if (canDelete) {
+            SmallIconChip(text = "×", active = false, onClick = onDelete)
+        }
+    }
+}
+
+@Composable
+private fun LeafLayerCard(
+    item: StudioLayerItem,
+    indented: Boolean,
+    isSelected: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    controller: StudioController,
+    onSelect: () -> Unit,
+    onToggleVisible: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onDelete: () -> Unit,
+    onOpacityChange: (Float) -> Unit,
+    onPickCharacter: () -> Unit,
+) {
+    val accent = when (item) {
+        is Character3DLayerItem -> StudioColors.HamptonViolet
+        else -> StudioColors.ColEraseBlue
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = if (indented) 18.dp else 0.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isSelected) Color(0xFF28303E) else StudioColors.PanelElevated)
+            .border(
+                width = 1.dp,
+                color = if (isSelected) accent else StudioColors.PanelBorder,
+                shape = RoundedCornerShape(10.dp),
+            )
+            .clickable(onClick = onSelect)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            SmallIconChip(
+                text = if (item.visible) "👁" else "—",
+                active = item.visible,
+                onClick = onToggleVisible,
+            )
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    color = StudioColors.TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                when (item) {
+                    is SketchLayerItem -> {
+                        Text(
+                            text = "Sketch · ${item.strokes.size} strokes",
+                            color = StudioColors.TextMuted,
+                            fontSize = 9.sp,
+                        )
+                    }
+                    is Character3DLayerItem -> {
+                        val bpName = controller.blueprintForId(item.blueprintId).name
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(StudioColors.HamptonTerracotta.copy(alpha = 0.25f))
+                                    .border(1.dp, StudioColors.HamptonTerracotta.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+                                    .clickable(onClick = onPickCharacter)
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = "$bpName ▾",
+                                    color = StudioColors.TextPrimary,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            if (isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(if (item.showBaseForms) StudioColors.HamptonViolet.copy(alpha = 0.3f) else StudioColors.StudioBg)
+                                        .clickable { controller.toggleCharacterForms(item.id) }
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = if (item.showBaseForms) "Forms ON" else "Forms OFF",
+                                        color = StudioColors.TextPrimary,
+                                        fontSize = 9.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is LayerFolderItem -> Unit
+                }
+            }
+
+            SmallIconChip(text = "▲", active = canMoveUp, enabled = canMoveUp, onClick = onMoveUp)
+            SmallIconChip(text = "▼", active = canMoveDown, enabled = canMoveDown, onClick = onMoveDown)
+            SmallIconChip(text = "×", active = false, onClick = onDelete)
+        }
+
+        if (isSelected) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "Op ${(item.opacity * 100).toInt()}%",
+                    color = StudioColors.TextMuted,
+                    fontSize = 9.sp,
+                    modifier = Modifier.width(42.dp),
+                )
+                Slider(
+                    value = item.opacity,
+                    onValueChange = onOpacityChange,
+                    valueRange = 0.05f..1f,
+                    modifier = Modifier.weight(1f).height(20.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = accent,
+                        activeTrackColor = accent,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmallIconChip(
+    text: String,
+    active: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (active) StudioColors.ColEraseBlue.copy(alpha = 0.28f) else StudioColors.StudioBg)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = if (enabled) StudioColors.TextPrimary else StudioColors.TextMuted.copy(alpha = 0.4f),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
 internal fun StudioChipButton(
     text: String,
     accent: Color,
@@ -224,13 +619,13 @@ internal fun StudioChipButton(
                 shape = RoundedCornerShape(8.dp),
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             color = if (selected) Color.White else StudioColors.TextPrimary,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

@@ -54,17 +54,20 @@ import kotlin.math.roundToInt
 @Composable
 fun CharacterEditorDialog(
     controller: StudioController,
+    charLayerId: String,
     onDismiss: () -> Unit,
 ) {
-    val initialBlueprint = controller.activeBlueprint
-    var editingId by remember { mutableStateOf(initialBlueprint.id) }
-    var editingName by remember { mutableStateOf(initialBlueprint.name) }
-    var dims by remember { mutableStateOf(initialBlueprint.dimensions) }
+    val charLayer = LayerTreeOps.findById(controller.layerTree, charLayerId) as? Character3DLayerItem
+    val initialBlueprint = controller.blueprintForId(charLayer?.blueprintId ?: CharacterPresets.Natural75.id)
+    var editingId by remember(charLayerId) { mutableStateOf(initialBlueprint.id) }
+    var editingName by remember(charLayerId) { mutableStateOf(initialBlueprint.name) }
+    var dims by remember(charLayerId) { mutableStateOf(initialBlueprint.dimensions) }
 
     fun applyLivePreview(newDims: CharacterDimensions) {
         dims = newDims.coerced()
         controller.previewCharacterDimensions(
-            CharacterBlueprint(id = editingId, name = editingName.ifBlank { "Custom Character" }, dimensions = dims),
+            charLayerId = charLayerId,
+            blueprint = CharacterBlueprint(id = editingId, name = editingName.ifBlank { "Custom Character" }, dimensions = dims),
         )
     }
 
@@ -119,7 +122,7 @@ fun CharacterEditorDialog(
                             editingId = bp.id
                             editingName = bp.name
                             dims = bp.dimensions
-                            controller.selectCharacter(bp.id)
+                            controller.setCharacterLayerBlueprint(charLayerId, bp)
                         },
                     )
                 }
@@ -159,7 +162,7 @@ fun CharacterEditorDialog(
                             name = editingName.trim().ifEmpty { "Custom Figure" },
                             dimensions = dims.coerced(),
                         )
-                        controller.saveCharacter(saved)
+                        controller.saveCharacter(charLayerId, saved)
                         onDismiss()
                     },
                 )
@@ -453,149 +456,6 @@ fun SettingsDialog(
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
                         )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun ProjectsDialog(
-    controller: StudioController,
-    onDismiss: () -> Unit,
-) {
-    var titleInput by remember { mutableStateOf(controller.currentProjectTitle) }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(min = 440.dp, max = 600.dp)
-                .heightIn(max = 520.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(StudioColors.PanelBg)
-                .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(16.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Figure Studies (.hampton)",
-                    color = StudioColors.TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StudioChipButton(
-                        text = "+ New Study",
-                        accent = StudioColors.ColEraseBlue,
-                        selected = false,
-                        onClick = {
-                            controller.createNewProject()
-                            onDismiss()
-                        },
-                    )
-                    StudioChipButton(
-                        text = "Close",
-                        accent = StudioColors.TextMuted,
-                        selected = false,
-                        onClick = onDismiss,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = titleInput,
-                    onValueChange = { titleInput = it },
-                    label = { Text("Study Title", fontSize = 11.sp) },
-                    singleLine = true,
-                    colors = studioTextFieldColors(),
-                    modifier = Modifier.weight(1f),
-                )
-                StudioChipButton(
-                    text = "Save Current",
-                    accent = StudioColors.BalancedGreen,
-                    selected = true,
-                    onClick = { controller.saveCurrentProject(titleInput) },
-                )
-            }
-
-            HorizontalDivider(color = StudioColors.PanelBorder)
-
-            if (controller.savedProjects.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "No saved studies yet. Tap \"Save Current\" to store your drawing & 3D rig.",
-                        color = StudioColors.TextMuted,
-                        fontSize = 12.sp,
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    items(controller.savedProjects, key = { it.id }) { summary ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(StudioColors.PanelElevated)
-                                .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(10.dp))
-                                .clickable {
-                                    controller.loadProject(summary.id)
-                                    onDismiss()
-                                }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = summary.title,
-                                    color = StudioColors.TextPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = "${summary.characterId} · ${summary.layerCount} layers",
-                                    color = StudioColors.TextMuted,
-                                    fontSize = 10.sp,
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                StudioChipButton(
-                                    text = "Open",
-                                    accent = StudioColors.ColEraseBlue,
-                                    selected = false,
-                                    onClick = {
-                                        controller.loadProject(summary.id)
-                                        onDismiss()
-                                    },
-                                )
-                                StudioChipButton(
-                                    text = "Delete",
-                                    accent = StudioColors.HamptonRed,
-                                    selected = false,
-                                    onClick = { controller.deleteProject(summary.id) },
-                                )
-                            }
-                        }
                     }
                 }
             }
