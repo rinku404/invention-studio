@@ -139,6 +139,7 @@ class StudioController(
     var assetSelectedNodeId by mutableStateOf<String?>(CustomFormPresets.HamptonTorsoArms.nodes.getOrNull(2)?.id ?: "Ribcage")
         private set
     var assetMirrorLR by mutableStateOf(true)
+    var assetPivotKeepVolumeStationary by mutableStateOf(true)
     var assetEditorCamera by mutableStateOf(
         CameraSpec(yawDeg = 28f, pitchDeg = 14f, distance = 7.4f, fovDeg = 38f, targetX = 0f, targetY = 0.5f, targetZ = 0f),
     )
@@ -338,6 +339,12 @@ class StudioController(
 
     fun toggleAssetTool(tool: AssetToolMode) {
         assetTool = if (assetTool == tool) AssetToolMode.NONE else tool
+        activeTransformAxis = when (assetTool) {
+            AssetToolMode.MOVE -> TransformAxis.ALL
+            AssetToolMode.ROTATE -> TransformAxis.Y // Default to Twist (Y) on Rotate!
+            AssetToolMode.BEND -> TransformAxis.Z
+            else -> null
+        }
         if (assetTool == AssetToolMode.NONE) showToast("Deselected")
     }
 
@@ -1380,15 +1387,130 @@ class StudioController(
         }
     }
 
-    fun sculptSelectedAssetNode(handle: SculptHandleKind, deltaCanvasX: Float, deltaCanvasY: Float) {
+    fun sculptSelectedAssetNode(
+        handle: SculptHandleKind,
+        deltaCanvasX: Float,
+        deltaCanvasY: Float,
+        handleDir2D: androidx.compose.ui.geometry.Offset = androidx.compose.ui.geometry.Offset(1f, 0f),
+        paperAspect: Float = viewportAspect,
+    ) {
         val id = assetSelectedNodeId ?: return
+        if (handle == SculptHandleKind.SLIDE_SHAPE) {
+            slideAssetShapeAroundJoint3D(id, deltaCanvasX, deltaCanvasY, paperAspect)
+            return
+        }
+        // Camera-aware projected pull/squeeze along the handle's actual 2D screen direction!
+        val projected = deltaCanvasX * handleDir2D.x + deltaCanvasY * handleDir2D.y
         updateAssetNode(id) { nd ->
             when (handle) {
-                SculptHandleKind.LENGTH -> nd.copy(length = (nd.length - deltaCanvasY * 0.006f).coerceIn(0.2f, 4.5f))
-                SculptHandleKind.WIDTH -> nd.copy(width = (nd.width + deltaCanvasX * 0.006f).coerceIn(0.14f, 3.5f))
-                SculptHandleKind.DEPTH -> nd.copy(depth = (nd.depth + (deltaCanvasX + deltaCanvasY) * 0.005f).coerceIn(0.14f, 3.5f))
-                SculptHandleKind.TOP_TAPER -> nd.copy(topTaper = (nd.topTaper + deltaCanvasX * 0.0045f).coerceIn(0.02f, 2.2f))
-                SculptHandleKind.BOTTOM_TAPER -> nd.copy(bottomTaper = (nd.bottomTaper + deltaCanvasX * 0.0045f).coerceIn(0.02f, 2.2f))
+                SculptHandleKind.LENGTH -> nd.copy(length = (nd.length + projected * 0.0065f).coerceIn(0.06f, 4.5f))
+                SculptHandleKind.WIDTH -> nd.copy(width = (nd.width + projected * 0.0065f).coerceIn(0.06f, 3.5f))
+                SculptHandleKind.DEPTH -> nd.copy(depth = (nd.depth + projected * 0.0065f).coerceIn(0.06f, 3.5f))
+                SculptHandleKind.TOP_TAPER -> nd.copy(topTaper = (nd.topTaper + projected * 0.005f).coerceIn(0.02f, 2.2f))
+                SculptHandleKind.BOTTOM_TAPER -> nd.copy(bottomTaper = (nd.bottomTaper + projected * 0.005f).coerceIn(0.02f, 2.2f))
+                SculptHandleKind.SLIDE_SHAPE -> nd
+            }
+        }
+    }
+
+    /**
+     * Moves the 3D shape freely around its FIXED joint socket (camera-aligned X/Y/Z).
+     * Joint position stays locked; the surrounding volume glides in 3D around the hinge!
+     */
+    fun slideAssetShapeAroundJoint3D(nodeId: String, deltaCanvasX: Float, deltaCanvasY: Float, paperAspect: Float) {
+        val frame = solvedEditingAsset.framesByNodeId[nodeId] ?: return
+        val cam = assetEditorCamera.toOrbitCamera(paperAspect)
+        val sens = 0.0048f
+        val worldDelta = cam.camRight * (deltaCanvasX * sens) + cam.camUp * (-deltaCanvasY * sens)
+        val localDx = worldDelta.dot(frame.right)
+        val localDy = worldDelta.dot(frame.up)
+        val localDz = worldDelta.dot(frame.forward)
+        updateAssetNode(nodeId) { nd ->
+            val w = nd.width.coerceAtLeast(0.15f)
+            val l = nd.length.coerceAtLeast(0.15f)
+            val d = nd.depth.coerceAtLeast(0.15f)
+            nd.copy(
+                pivotX = (nd.pivotX - localDx / w).coerceIn(-2f, 2f),
+                pivotY = (nd.pivotY - localDy / l).coerceIn(-2f, 2f),
+                pivotZ = (nd.pivotZ - localDz / d).coerceIn(-2f, 2f),
+            )
+        }
+    }
+
+    /**
+     * Moves the joint pivot in camera-aligned 3D inside/outside the form while keeping the 3D mesh stationary.
+     */
+    fun dragAssetPivot3D(nodeId: String, deltaCanvasX: Float, deltaCanvasY: Float, paperAspect: Float) {
+        val frame = solvedEditingAsset.framesByNodeId[nodeId] ?: return
+        val nd = editingAssetDraft.nodes.firstOrNull { it.id == nodeId } ?: return
+        val cam = assetEditorCamera.toOrbitCamera(paperAspect)
+        val sens = 0.0048f
+        val worldDelta = cam.camRight * (deltaCanvasX * sens) + cam.camUp * (-deltaCanvasY * sens)
+        val localDx = worldDelta.dot(frame.right)
+        val localDy = worldDelta.dot(frame.up)
+        val localDz = worldDelta.dot(frame.forward)
+        val w = nd.width.coerceAtLeast(0.15f)
+        val l = nd.length.coerceAtLeast(0.15f)
+        val d = nd.depth.coerceAtLeast(0.15f)
+        val sign = if (assetPivotKeepVolumeStationary) 1f else -1f
+        setAssetNodePivot(
+            nodeId = nodeId,
+            newPivotX = nd.pivotX + sign * localDx / w,
+            newPivotY = nd.pivotY + sign * localDy / l,
+            newPivotZ = nd.pivotZ + sign * localDz / d,
+            keepVolumeStationary = assetPivotKeepVolumeStationary,
+        )
+    }
+
+    /**
+     * Moves a joint in full 3D (X, Y, Z) either along a locked gizmo axis or freely in the camera plane.
+     */
+    fun moveAssetNode3D(nodeId: String, deltaCanvasX: Float, deltaCanvasY: Float, axis: TransformAxis?, paperAspect: Float) {
+        val frame = solvedEditingAsset.framesByNodeId[nodeId] ?: return
+        val cam = assetEditorCamera.toOrbitCamera(paperAspect)
+        val sens = 0.0052f
+        val worldDelta = cam.camRight * (deltaCanvasX * sens) + cam.camUp * (-deltaCanvasY * sens)
+        val dx = worldDelta.dot(frame.right)
+        val dy = worldDelta.dot(frame.up)
+        val dz = worldDelta.dot(frame.forward)
+        updateAssetNode(nodeId) { nd ->
+            when (axis) {
+                TransformAxis.X -> nd.copy(offsetX = (nd.offsetX + dx).coerceIn(-6f, 6f))
+                TransformAxis.Y -> nd.copy(offsetY = (nd.offsetY + dy).coerceIn(-6f, 6f))
+                TransformAxis.Z -> nd.copy(offsetZ = (nd.offsetZ + dz).coerceIn(-6f, 6f))
+                else -> nd.copy(
+                    offsetX = (nd.offsetX + dx).coerceIn(-6f, 6f),
+                    offsetY = (nd.offsetY + dy).coerceIn(-6f, 6f),
+                    offsetZ = (nd.offsetZ + dz).coerceIn(-6f, 6f),
+                )
+            }
+        }
+    }
+
+    /**
+     * Rotates / twists / bends a joint in full 3D (X Pitch, Y Twist, Z Bend).
+     */
+    fun rotateAssetNode3D(
+        nodeId: String,
+        deltaCanvasX: Float,
+        deltaCanvasY: Float,
+        axis: TransformAxis?,
+        freeBendMode: Boolean,
+    ) {
+        updateAssetNode(nodeId) { nd ->
+            if (freeBendMode && axis == null) {
+                nd.copy(
+                    rotXDeg = (nd.rotXDeg + deltaCanvasY * 0.35f).coerceIn(-175f, 175f),
+                    rotZDeg = (nd.rotZDeg + deltaCanvasX * 0.35f).coerceIn(-175f, 175f),
+                )
+            } else {
+                val degDelta = (deltaCanvasX - deltaCanvasY * 0.45f) * 0.42f
+                when (axis ?: TransformAxis.Y) {
+                    TransformAxis.X -> nd.copy(rotXDeg = (nd.rotXDeg + deltaCanvasY * 0.42f).coerceIn(-175f, 175f))
+                    TransformAxis.Y -> nd.copy(rotYDeg = (nd.rotYDeg + deltaCanvasX * 0.45f).coerceIn(-180f, 180f))
+                    TransformAxis.Z -> nd.copy(rotZDeg = (nd.rotZDeg + degDelta).coerceIn(-175f, 175f))
+                    else -> nd.copy(rotYDeg = (nd.rotYDeg + deltaCanvasX * 0.45f).coerceIn(-180f, 180f))
+                }
             }
         }
     }

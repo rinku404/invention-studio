@@ -46,9 +46,9 @@ data class CustomFormNode(
     val locked: Boolean = false
 ) {
     fun coerced(): CustomFormNode = copy(
-        width = width.coerceIn(0.12f, 4.0f),
-        length = length.coerceIn(0.15f, 5.0f),
-        depth = depth.coerceIn(0.12f, 4.0f),
+        width = width.coerceIn(0.06f, 4.0f),
+        length = length.coerceIn(0.06f, 5.0f),
+        depth = depth.coerceIn(0.06f, 4.0f),
         topTaper = topTaper.coerceIn(0.02f, 2.2f),
         bottomTaper = bottomTaper.coerceIn(0.02f, 2.2f),
         pivotX = pivotX.coerceIn(-2.0f, 2.0f),

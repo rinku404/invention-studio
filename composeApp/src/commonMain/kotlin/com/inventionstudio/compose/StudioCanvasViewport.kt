@@ -168,6 +168,8 @@ fun StudioCanvasViewport(
                         var activePointerId: Long? = null
                         var lastScreenPos = Offset.Zero
                         var activeSculptHandle: SculptHandleKind? = null
+                        var activeSculptDir2D = Offset(1f, 0f)
+                        var activeAssetAxis: TransformAxis? = null
                         var activeAssetNodeId: String? = null
                         var activePlaneSketchId: String? = null
 
@@ -353,7 +355,11 @@ fun StudioCanvasViewport(
                                         canvasPos = canvasPos,
                                         sculptTargets = frameHitTargets,
                                         jointTargets = assetJointHits,
-                                        onPickedSculpt = { activeSculptHandle = it },
+                                        onPickedSculpt = { kind, dir ->
+                                            activeSculptHandle = kind
+                                            activeSculptDir2D = dir
+                                        },
+                                        onPickedAxis = { activeAssetAxis = it },
                                         onPickedNode = { activeAssetNodeId = it },
                                     )
                                     change.consume()
@@ -535,38 +541,54 @@ fun StudioCanvasViewport(
                                 }
 
                                 CanvasDragAction.ASSET_SCULPT_HANDLE -> {
-                                    activeSculptHandle?.let { controller.sculptSelectedAssetNode(it, dxCanvas, dyCanvas) }
-                                }
-
-                                CanvasDragAction.ASSET_MOVE_PIVOT -> {
-                                    val nid = activeAssetNodeId ?: controller.assetSelectedNodeId
-                                    val nd = nid?.let { id -> controller.editingAssetDraft.nodes.firstOrNull { it.id == id } }
-                                    if (nid != null && nd != null) {
-                                        controller.setAssetNodePivot(
-                                            nodeId = nid,
-                                            newPivotX = nd.pivotX + dxCanvas * 0.0045f,
-                                            newPivotY = nd.pivotY - dyCanvas * 0.0045f,
-                                            keepVolumeStationary = true,
+                                    activeSculptHandle?.let {
+                                        controller.sculptSelectedAssetNode(
+                                            handle = it,
+                                            deltaCanvasX = dxCanvas,
+                                            deltaCanvasY = dyCanvas,
+                                            handleDir2D = activeSculptDir2D,
+                                            paperAspect = PAPER_ASPECT,
                                         )
                                     }
                                 }
 
-                                CanvasDragAction.ASSET_MOVE_NODE -> {
-                                    activeAssetNodeId?.let { nid ->
-                                        controller.updateAssetNode(nid) { nd ->
-                                            nd.copy(
-                                                offsetX = (nd.offsetX + dxCanvas * 0.0055f).coerceIn(-5f, 5f),
-                                                offsetY = (nd.offsetY - dyCanvas * 0.0055f).coerceIn(-5f, 5f),
-                                            )
-                                        }
+                                CanvasDragAction.ASSET_MOVE_PIVOT -> {
+                                    val nid = activeAssetNodeId ?: controller.assetSelectedNodeId
+                                    if (nid != null) {
+                                        controller.dragAssetPivot3D(nid, dxCanvas, dyCanvas, PAPER_ASPECT)
                                     }
                                 }
 
-                                CanvasDragAction.ASSET_ROTATE_NODE, CanvasDragAction.ASSET_BEND_NODE -> {
-                                    activeAssetNodeId?.let { nid ->
-                                        controller.updateAssetNode(nid) { nd ->
-                                            nd.copy(rotZDeg = (nd.rotZDeg + dxCanvas * 0.35f).coerceIn(-150f, 150f))
-                                        }
+                                CanvasDragAction.ASSET_MOVE_NODE -> {
+                                    val nid = activeAssetNodeId ?: controller.assetSelectedNodeId
+                                    if (nid != null) {
+                                        controller.moveAssetNode3D(nid, dxCanvas, dyCanvas, activeAssetAxis, PAPER_ASPECT)
+                                    }
+                                }
+
+                                CanvasDragAction.ASSET_ROTATE_NODE -> {
+                                    val nid = activeAssetNodeId ?: controller.assetSelectedNodeId
+                                    if (nid != null) {
+                                        controller.rotateAssetNode3D(
+                                            nodeId = nid,
+                                            deltaCanvasX = dxCanvas,
+                                            deltaCanvasY = dyCanvas,
+                                            axis = activeAssetAxis ?: controller.activeTransformAxis ?: TransformAxis.Y,
+                                            freeBendMode = false,
+                                        )
+                                    }
+                                }
+
+                                CanvasDragAction.ASSET_BEND_NODE -> {
+                                    val nid = activeAssetNodeId ?: controller.assetSelectedNodeId
+                                    if (nid != null) {
+                                        controller.rotateAssetNode3D(
+                                            nodeId = nid,
+                                            deltaCanvasX = dxCanvas,
+                                            deltaCanvasY = dyCanvas,
+                                            axis = activeAssetAxis,
+                                            freeBendMode = true,
+                                        )
                                     }
                                 }
 
@@ -649,22 +671,47 @@ private fun beginAssetEditorDrag(
     canvasPos: Offset,
     sculptTargets: List<CanvasGizmoHitTarget>,
     jointTargets: List<CanvasGizmoHitTarget>,
-    onPickedSculpt: (SculptHandleKind) -> Unit,
+    onPickedSculpt: (SculptHandleKind, Offset) -> Unit,
+    onPickedAxis: (TransformAxis?) -> Unit,
     onPickedNode: (String) -> Unit,
 ): CanvasDragAction {
-    // 1. Check live on-part S-Pen Sculpt Pull Handles first!
+    onPickedAxis(null)
+
+    // 1. Check live on-part S-Pen Sculpt Pull/Squeeze/Slide handles first!
     if (controller.assetTool == AssetToolMode.SCULPT) {
         val hitSculpt = sculptTargets.firstOrNull {
             it.sculptHandle != null && hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y) <= it.hitRadiusPx * 1.3f
         }
         if (hitSculpt?.sculptHandle != null) {
             controller.pushAssetUndo()
-            onPickedSculpt(hitSculpt.sculptHandle)
+            onPickedSculpt(hitSculpt.sculptHandle, hitSculpt.dir2D)
             return CanvasDragAction.ASSET_SCULPT_HANDLE
         }
     }
 
-    // 2. If Pivot tool is active, dragging anywhere slides the selected part's hinge inside the form!
+    // 2. Check 3D Move Arrows / Rotate-Twist-Bend Gimbal Ring Knobs on selected joint!
+    if (controller.assetTool == AssetToolMode.MOVE ||
+        controller.assetTool == AssetToolMode.ROTATE ||
+        controller.assetTool == AssetToolMode.BEND
+    ) {
+        val hitGizmo = sculptTargets.firstOrNull {
+            it.axis != null && hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y) <= it.hitRadiusPx * 1.35f
+        }
+        val selId = controller.assetSelectedNodeId
+        if (hitGizmo?.axis != null && selId != null) {
+            controller.pushAssetUndo()
+            controller.activeTransformAxis = hitGizmo.axis
+            onPickedAxis(hitGizmo.axis)
+            onPickedNode(selId)
+            return when (controller.assetTool) {
+                AssetToolMode.MOVE -> CanvasDragAction.ASSET_MOVE_NODE
+                AssetToolMode.ROTATE -> CanvasDragAction.ASSET_ROTATE_NODE
+                else -> CanvasDragAction.ASSET_BEND_NODE
+            }
+        }
+    }
+
+    // 3. If Pivot tool is active, dragging anywhere slides the selected part's hinge in 3D!
     if (controller.assetTool == AssetToolMode.PIVOT) {
         val hitJoint = jointTargets.firstOrNull {
             it.jointId != null && hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y) <= it.hitRadiusPx * 1.4f
@@ -678,7 +725,7 @@ private fun beginAssetEditorDrag(
         }
     }
 
-    // 3. Check joint balls
+    // 4. Check joint balls
     val hitJoint = jointTargets.firstOrNull {
         it.jointId != null && hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y) <= it.hitRadiusPx * 1.3f
     }
@@ -687,24 +734,28 @@ private fun beginAssetEditorDrag(
         return when (controller.assetTool) {
             AssetToolMode.PULL_JOINT -> {
                 val newId = controller.pullOutNewAssetChildJoint(jid)
+                onPickedAxis(TransformAxis.ALL)
                 onPickedNode(newId)
                 CanvasDragAction.ASSET_MOVE_NODE
             }
             AssetToolMode.MOVE -> {
                 controller.pushAssetUndo()
                 controller.selectAssetNode(jid)
+                onPickedAxis(TransformAxis.ALL)
                 onPickedNode(jid)
                 CanvasDragAction.ASSET_MOVE_NODE
             }
             AssetToolMode.ROTATE -> {
                 controller.pushAssetUndo()
                 controller.selectAssetNode(jid)
+                onPickedAxis(controller.activeTransformAxis ?: TransformAxis.Y)
                 onPickedNode(jid)
                 CanvasDragAction.ASSET_ROTATE_NODE
             }
             AssetToolMode.BEND -> {
                 controller.pushAssetUndo()
                 controller.selectAssetNode(jid)
+                onPickedAxis(null)
                 onPickedNode(jid)
                 CanvasDragAction.ASSET_BEND_NODE
             }
@@ -779,12 +830,12 @@ private fun DrawScope.drawFullScreenAssetEditorScene(
         outJointTargets.add(CanvasGizmoHitTarget(jointId = node.id, canvasPos = pt, hitRadiusPx = 38f))
     }
 
-    // Live On-Part S-Pen Sculpt Pull Handles OR Pivot Crosshair on selected part!
+    // Live On-Part S-Pen Sculpt Handles, Pivot Crosshair, or 3D Move/Rotate/Twist Gimbal on selected part!
     val selNode = controller.selectedAssetNode()
     val selFrame = selNode?.let { solved.framesByNodeId[it.id] }
     if (selNode != null && selNode.visible && !selNode.locked && selFrame != null) {
-        if (controller.assetTool == AssetToolMode.SCULPT) {
-            drawAssetPartSculptHandles(
+        when (controller.assetTool) {
+            AssetToolMode.SCULPT -> drawAssetPartSculptHandles(
                 node = selNode,
                 frame = selFrame,
                 cam = cam,
@@ -793,8 +844,7 @@ private fun DrawScope.drawFullScreenAssetEditorScene(
                 textMeasurer = textMeasurer,
                 outTargets = outSculptTargets,
             )
-        } else if (controller.assetTool == AssetToolMode.PIVOT) {
-            drawAssetPivotGizmo(
+            AssetToolMode.PIVOT -> drawAssetPivotGizmo(
                 node = selNode,
                 frame = selFrame,
                 cam = cam,
@@ -802,6 +852,43 @@ private fun DrawScope.drawFullScreenAssetEditorScene(
                 paperH = PAPER_H,
                 textMeasurer = textMeasurer,
             )
+            AssetToolMode.MOVE -> drawUnity3DGizmo(
+                mode = SceneToolMode.MOVE,
+                activeAxis = controller.activeTransformAxis ?: TransformAxis.ALL,
+                pivotWorld = selFrame.position,
+                basisRight = selFrame.right,
+                basisUp = selFrame.up,
+                basisForward = selFrame.forward,
+                gizmoScale = 0.65f,
+                posDisplay = Vec3(selNode.offsetX, selNode.offsetY, selNode.offsetZ),
+                rotDisplay = EulerAngles(selNode.rotXDeg, selNode.rotYDeg, selNode.rotZDeg),
+                scaleDisplay = 1f,
+                cam = cam,
+                paperW = PAPER_W,
+                paperH = PAPER_H,
+                textMeasurer = textMeasurer,
+                outTargets = outSculptTargets,
+                badgePrefix = "${selNode.name} ",
+            )
+            AssetToolMode.ROTATE, AssetToolMode.BEND -> drawUnity3DGizmo(
+                mode = SceneToolMode.ROTATE,
+                activeAxis = controller.activeTransformAxis ?: if (controller.assetTool == AssetToolMode.ROTATE) TransformAxis.Y else TransformAxis.Z,
+                pivotWorld = selFrame.position,
+                basisRight = selFrame.right,
+                basisUp = selFrame.up,
+                basisForward = selFrame.forward,
+                gizmoScale = 0.62f,
+                posDisplay = Vec3(selNode.offsetX, selNode.offsetY, selNode.offsetZ),
+                rotDisplay = EulerAngles(selNode.rotXDeg, selNode.rotYDeg, selNode.rotZDeg),
+                scaleDisplay = 1f,
+                cam = cam,
+                paperW = PAPER_W,
+                paperH = PAPER_H,
+                textMeasurer = textMeasurer,
+                outTargets = outSculptTargets,
+                badgePrefix = "${selNode.name} ",
+            )
+            else -> Unit
         }
     }
 }

@@ -41,6 +41,7 @@ enum class SculptHandleKind {
     DEPTH,
     TOP_TAPER,
     BOTTOM_TAPER,
+    SLIDE_SHAPE,
 }
 
 data class CanvasGizmoHitTarget(
@@ -49,6 +50,7 @@ data class CanvasGizmoHitTarget(
     val jointId: String? = null,
     val canvasPos: Offset,
     val hitRadiusPx: Float = 36f,
+    val dir2D: Offset = Offset(1f, 0f),
 )
 
 object GizmoColors {
@@ -346,7 +348,52 @@ fun DrawScope.drawAssetPartSculptHandles(
             bg = s.color.copy(alpha = 0.92f),
             textMeasurer = textMeasurer,
         )
-        outTargets.add(CanvasGizmoHitTarget(sculptHandle = s.kind, canvasPos = tip, hitRadiusPx = 46f))
+        val vx = tip.x - a.x
+        val vy = tip.y - a.y
+        val vLen = kotlin.math.hypot(vx, vy).coerceAtLeast(1f)
+        outTargets.add(
+            CanvasGizmoHitTarget(
+                sculptHandle = s.kind,
+                canvasPos = tip,
+                hitRadiusPx = 46f,
+                dir2D = Offset(vx / vLen, vy / vLen),
+            ),
+        )
+    }
+
+    // Center "Slide Shape" handle at geometric center -> slides the 3D volume freely around the fixed joint!
+    val centerProj = cam.project(frame.localPointToWorld(cOff))
+    val jointProj = cam.project(frame.position)
+    if (centerProj.isInFrontOfCamera) {
+        val m2 = Offset(centerProj.normalized2D.x * paperW, centerProj.normalized2D.y * paperH)
+        if (jointProj.isInFrontOfCamera) {
+            val j2 = Offset(jointProj.normalized2D.x * paperW, jointProj.normalized2D.y * paperH)
+            drawLine(
+                color = GizmoColors.TaperAmber.copy(alpha = 0.78f),
+                start = j2,
+                end = m2,
+                strokeWidth = 2.4f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f)),
+            )
+        }
+        drawRect(
+            color = GizmoColors.TaperAmber.copy(alpha = 0.34f),
+            topLeft = Offset(m2.x - 13f, m2.y - 13f),
+            size = Size(26f, 26f),
+        )
+        drawRect(
+            color = GizmoColors.TaperAmber,
+            topLeft = Offset(m2.x - 13f, m2.y - 13f),
+            size = Size(26f, 26f),
+            style = Stroke(width = 2.6f),
+        )
+        outTargets.add(
+            CanvasGizmoHitTarget(
+                sculptHandle = SculptHandleKind.SLIDE_SHAPE,
+                canvasPos = m2,
+                hitRadiusPx = 40f,
+            ),
+        )
     }
 }
 
