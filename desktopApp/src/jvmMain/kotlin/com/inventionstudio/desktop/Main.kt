@@ -19,8 +19,28 @@ import java.io.File
 
 private class DesktopApiKeyProvider(storageDir: File) : ApiKeyProvider {
     private val keyFile = File(storageDir, ".gemini_api_key")
+    private val modelFile = File(storageDir, ".gemini_model_id")
     private var cached: String? = null
     private var loaded = false
+
+    override fun getSelectedModelId(): String? =
+        if (modelFile.exists() && modelFile.isFile) {
+            runCatching { modelFile.readText(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() } }.getOrNull()
+        } else {
+            null
+        }
+
+    override fun setSelectedModelId(modelId: String) {
+        val trimmed = modelId.trim().takeIf { it.isNotEmpty() }
+        runCatching {
+            if (!modelFile.parentFile.exists()) modelFile.parentFile.mkdirs()
+            if (trimmed == null) {
+                if (modelFile.exists()) modelFile.delete()
+            } else {
+                modelFile.writeText(trimmed, Charsets.UTF_8)
+            }
+        }
+    }
 
     override fun getApiKey(): String? {
         if (loaded) return cached

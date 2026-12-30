@@ -50,6 +50,18 @@ class AndroidApiKeyProvider(context: Context) : ApiKeyProvider {
         }
     }
 
+    override fun getSelectedModelId(): String? =
+        prefs.getString(KEY_SELECTED_MODEL, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    override fun setSelectedModelId(modelId: String) {
+        val trimmed = modelId.trim().takeIf { it.isNotEmpty() }
+        if (trimmed == null) {
+            prefs.edit().remove(KEY_SELECTED_MODEL).apply()
+        } else {
+            prefs.edit().putString(KEY_SELECTED_MODEL, trimmed).apply()
+        }
+    }
+
     private fun loadDecryptedKey(): String? {
         val ivB64 = prefs.getString(KEY_IV, null) ?: return null
         val cipherB64 = prefs.getString(KEY_CIPHERTEXT, null) ?: return null
@@ -90,5 +102,6 @@ class AndroidApiKeyProvider(context: Context) : ApiKeyProvider {
         private const val PREFS_NAME = "invention_studio_secure_prefs"
         private const val KEY_IV = "gemini_api_key_iv"
         private const val KEY_CIPHERTEXT = "gemini_api_key_cipher"
+        private const val KEY_SELECTED_MODEL = "gemini_selected_model_id"
     }
 }

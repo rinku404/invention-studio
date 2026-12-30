@@ -30,6 +30,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -276,6 +277,12 @@ fun SettingsDialog(
 ) {
     var apiKeyInput by remember { mutableStateOf(controller.getCurrentApiKey()) }
 
+    LaunchedEffect(controller.apiKeyConfigured) {
+        if (controller.apiKeyConfigured && controller.availableModels.isEmpty()) {
+            controller.fetchAvailableModels()
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -377,6 +384,87 @@ fun SettingsDialog(
                         color = if (status.startsWith("Error")) StudioColors.HamptonRed else StudioColors.BalancedGreen,
                         fontSize = 11.sp,
                     )
+                }
+
+                // Live Gemini Model Picker (populated directly from Google's /v1beta/models for your key!)
+                if (controller.apiKeyConfigured) {
+                    HorizontalDivider(color = StudioColors.PanelBorder)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Active Model: ${controller.selectedModelId}",
+                                color = StudioColors.TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Pick any generateContent model available to your API key.",
+                                color = StudioColors.TextMuted,
+                                fontSize = 10.sp,
+                            )
+                        }
+                        StudioChipButton(
+                            text = if (controller.isLoadingModels) "Loading..." else "Refresh Models",
+                            accent = StudioColors.HamptonViolet,
+                            selected = false,
+                            onClick = { controller.fetchAvailableModels() },
+                        )
+                    }
+
+                    if (controller.availableModels.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 170.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            controller.availableModels.forEach { model ->
+                                val isChosen = model.id == controller.selectedModelId
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isChosen) StudioColors.ColEraseBlue.copy(alpha = 0.25f) else StudioColors.StudioBg)
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isChosen) StudioColors.ColEraseBlue else StudioColors.PanelBorder,
+                                            shape = RoundedCornerShape(8.dp),
+                                        )
+                                        .clickable { controller.selectModel(model.id) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = model.displayName,
+                                            color = StudioColors.TextPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium,
+                                        )
+                                        Text(
+                                            text = model.id,
+                                            color = StudioColors.TextMuted,
+                                            fontSize = 9.sp,
+                                        )
+                                    }
+                                    if (isChosen) {
+                                        Text(
+                                            text = "Active",
+                                            color = StudioColors.BalancedGreen,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

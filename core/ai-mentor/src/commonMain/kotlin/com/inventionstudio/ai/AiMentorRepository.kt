@@ -9,6 +9,7 @@ import com.inventionstudio.rig3d.PoseRig3D
 import com.inventionstudio.rig3d.Vec2
 import com.inventionstudio.rig3d.Vec3
 import io.ktor.client.HttpClient
+import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -16,33 +17,54 @@ import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
+@Serializable
+data class GeminiModelOption(
+    val id: String,
+    val displayName: String,
+    val description: String = "",
+)
+
 /**
- * Provides and updates the Gemini API key without coupling core networking to platform storage.
+ * Provides and updates the Gemini API key and preferred model without coupling core networking to platform storage.
  */
 interface ApiKeyProvider {
     fun getApiKey(): String?
     fun setApiKey(key: String)
+    fun getSelectedModelId(): String? = null
+    fun setSelectedModelId(modelId: String) {}
 }
 
 /**
  * Simple in-memory [ApiKeyProvider] for tests and ephemeral sessions.
  */
-class InMemoryApiKeyProvider(initialKey: String? = null) : ApiKeyProvider {
+class InMemoryApiKeyProvider(
+    initialKey: String? = null,
+    initialModelId: String? = null,
+) : ApiKeyProvider {
     private var apiKey: String? = initialKey?.trim()?.takeIf { it.isNotEmpty() }
+    private var selectedModelId: String? = initialModelId?.trim()?.takeIf { it.isNotEmpty() }
 
     override fun getApiKey(): String? = apiKey
 
     override fun setApiKey(key: String) {
         apiKey = key.trim().takeIf { it.isNotEmpty() }
+    }
+
+    override fun getSelectedModelId(): String? = selectedModelId
+
+    override fun setSelectedModelId(modelId: String) {
+        selectedModelId = modelId.trim().takeIf { it.isNotEmpty() }
     }
 }
 
@@ -64,6 +86,8 @@ interface AiMentorRepository {
         payload: LayerExportPayload,
         scaffolding: ScaffoldingLevel,
     ): Result<HamptonCritiqueResponse>
+
+    suspend fun listAvailableModels(): Result<List<GeminiModelOption>>
 
     suspend fun testConnection(): Result<String>
 }
@@ -147,6 +171,57 @@ class GeminiAiMentorRepository(
         AiSanitizer.sanitizeCritique(decoded)
     }
 
+    private fun resolvedPrimaryModelId(): String =
+        apiKeyProvider.getSelectedModelId()?.trim()?.takeIf { it.isNotEmpty() } ?: activeModelId
+
+    override suspend fun listAvailableModels(): Result<List<GeminiModelOption>> = runCatchingSuspend {
+        val apiKey = apiKeyProvider.getApiKey()?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalStateException("Gemini API key is not configured.")
+
+        val url = "$GEMINI_V1BETA_BASE/models?key=$apiKey&pageSize=100"
+        val response = httpClient.get(url)
+        val responseText = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            val apiMsg = runCatching {
+                json.parseToJsonElement(responseText)
+                    .jsonObject["error"]
+                    ?.jsonObject
+                    ?.get("message")
+                    ?.jsonPrimitive
+                    ?.content
+            }.getOrNull()
+            throw IllegalStateException("ListModels HTTP ${response.status.value}: ${apiMsg ?: responseText.take(250)}")
+        }
+
+        val root = json.parseToJsonElement(responseText).jsonObject
+        val modelsArr = root["models"]?.jsonArray ?: return@runCatchingSuspend emptyList()
+        val excludedTokens = listOf("embedding", "imagen", "veo", "tts", "audio", "transcribe", "live", "aqa", "robotics", "learnlm")
+
+        val options = modelsArr.mapNotNull { elem ->
+            val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
+            val rawName = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val id = rawName.removePrefix("models/").trim()
+            if (!id.startsWith("gemini", ignoreCase = true)) return@mapNotNull null
+            val lower = id.lowercase()
+            if (excludedTokens.any { it in lower }) return@mapNotNull null
+
+            val methods = obj["supportedGenerationMethods"]?.jsonArray
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                .orEmpty()
+            if ("generateContent" !in methods) return@mapNotNull null
+
+            val displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: id
+            val description = obj["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            GeminiModelOption(id = id, displayName = displayName, description = description)
+        }
+
+        options.sortedWith(
+            compareByDescending<GeminiModelOption> { "flash" in it.id.lowercase() && "image" !in it.id.lowercase() }
+                .thenByDescending { it.id },
+        )
+    }
+
     override suspend fun testConnection(): Result<String> = runCatchingSuspend {
         val pingSchema = buildJsonObject {
             put("type", "OBJECT")
@@ -168,7 +243,7 @@ class GeminiAiMentorRepository(
         val cleanJson = AiSanitizer.extractJsonFromModelText(modelText)
         val obj = json.parseToJsonElement(cleanJson).jsonObject
         val status = obj["status"]?.jsonPrimitive?.content ?: "ok"
-        "Connected to $activeModelId ($status)"
+        "Connected to ${resolvedPrimaryModelId()} ($status)"
     }
 
     internal fun buildGenerateContentRequestJson(
@@ -225,7 +300,8 @@ class GeminiAiMentorRepository(
                 "generationConfig",
                 buildJsonObject {
                     put("responseMimeType", "application/json")
-                    if (!activeModelId.startsWith("gemini-3") && !activeModelId.startsWith("gemini-4")) {
+                    val currentModel = resolvedPrimaryModelId()
+                    if (!currentModel.startsWith("gemini-3") && !currentModel.startsWith("gemini-4")) {
                         put("temperature", temperature)
                     }
                     if (responseSchema != null) {
@@ -265,15 +341,18 @@ class GeminiAiMentorRepository(
             ?.takeIf { it.isNotEmpty() }
             ?: throw IllegalStateException("Gemini API key is not configured.")
 
-        val candidates = buildList {
-            add(activeModelId)
-            for (fallback in FALLBACK_MODEL_IDS) {
-                if (fallback !in this) add(fallback)
-            }
+        val primary = resolvedPrimaryModelId()
+        val candidates = ArrayList<String>()
+        candidates.add(primary)
+        for (fallback in FALLBACK_MODEL_IDS) {
+            if (fallback !in candidates) candidates.add(fallback)
         }
 
         var lastErrorMessage = "Unknown Gemini API error"
-        for (candidateModel in candidates) {
+        var triedDynamicList = false
+        var idx = 0
+        while (idx < candidates.size) {
+            val candidateModel = candidates[idx++]
             val url = "$GEMINI_V1BETA_BASE/models/$candidateModel:generateContent?key=$apiKey"
             val response = httpClient.post(url) {
                 contentType(ContentType.Application.Json)
@@ -282,6 +361,9 @@ class GeminiAiMentorRepository(
             val responseText = response.bodyAsText()
             if (response.status.isSuccess()) {
                 activeModelId = candidateModel
+                if (candidateModel != primary) {
+                    apiKeyProvider.setSelectedModelId(candidateModel)
+                }
                 return responseText
             }
             val apiMsg = runCatching {
@@ -295,6 +377,12 @@ class GeminiAiMentorRepository(
             lastErrorMessage = "Gemini HTTP ${response.status.value} ($candidateModel): ${apiMsg ?: responseText.take(300)}"
             if (response.status.value != 404) {
                 throw IllegalStateException(lastErrorMessage)
+            }
+            if (!triedDynamicList) {
+                triedDynamicList = true
+                listAvailableModels().getOrNull()?.forEach { opt ->
+                    if (opt.id !in candidates) candidates.add(opt.id)
+                }
             }
         }
         throw IllegalStateException(lastErrorMessage)
@@ -517,6 +605,17 @@ class OfflineMockAiMentorRepository : AiMentorRepository {
         )
         return Result.success(AiSanitizer.sanitizeCritique(response))
     }
+
+    override suspend fun listAvailableModels(): Result<List<GeminiModelOption>> =
+        Result.success(
+            listOf(
+                GeminiModelOption(
+                    id = "offline-mock",
+                    displayName = "Offline On-Device Fitter",
+                    description = "Works without a Gemini API key.",
+                ),
+            ),
+        )
 
     override suspend fun testConnection(): Result<String> =
         Result.success("Offline mock mentor ready (no network call).")

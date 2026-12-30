@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.Color
 import com.inventionstudio.ai.AiMentorRepository
 import com.inventionstudio.ai.ApiKeyProvider
 import com.inventionstudio.ai.GeminiAiMentorRepository
+import com.inventionstudio.ai.GeminiModelOption
 import com.inventionstudio.ai.LayerExportPayload
 import com.inventionstudio.ai.OfflineMockAiMentorRepository
 import com.inventionstudio.ai.PureKotlinPngRasterizer
@@ -109,6 +110,14 @@ class StudioController(
     var apiTestStatus by mutableStateOf<String?>(null)
         private set
     var isTestingApi by mutableStateOf(false)
+        private set
+    var selectedModelId by mutableStateOf(
+        apiKeyProvider.getSelectedModelId() ?: GeminiAiMentorRepository.DEFAULT_MODEL_ID,
+    )
+        private set
+    var availableModels by mutableStateOf<List<GeminiModelOption>>(emptyList())
+        private set
+    var isLoadingModels by mutableStateOf(false)
         private set
 
     var canUndo by mutableStateOf(false)
@@ -664,16 +673,52 @@ class StudioController(
     fun saveApiKey(key: String) {
         apiKeyProvider.setApiKey(key)
         apiKeyConfigured = !apiKeyProvider.getApiKey().isNullOrBlank()
-        apiTestStatus = if (apiKeyConfigured) "Key saved locally" else "Key cleared (On-device fitter active)"
+        if (apiKeyConfigured) {
+            apiTestStatus = "Key saved — fetching available models..."
+            fetchAvailableModels()
+        } else {
+            availableModels = emptyList()
+            apiTestStatus = "Key cleared (On-device fitter active)"
+        }
+    }
+
+    fun selectModel(modelId: String) {
+        val clean = modelId.trim()
+        if (clean.isEmpty()) return
+        selectedModelId = clean
+        apiKeyProvider.setSelectedModelId(clean)
+        apiTestStatus = "Selected model: $clean"
+    }
+
+    fun fetchAvailableModels() {
+        if (isLoadingModels || isUsingOfflineMock()) return
+        scope.launch {
+            isLoadingModels = true
+            try {
+                val res = onlineRepository.listAvailableModels()
+                res.onSuccess { list ->
+                    availableModels = list
+                    if (list.isNotEmpty() && list.none { it.id == selectedModelId }) {
+                        selectModel(list.first().id)
+                    }
+                    apiTestStatus = "Found ${list.size} available models for your key"
+                }.onFailure { err ->
+                    apiTestStatus = "Error: ${err.message ?: "Failed to load models"}"
+                }
+            } finally {
+                isLoadingModels = false
+            }
+        }
     }
 
     fun testApiKey() {
         if (isTestingApi) return
         scope.launch {
             isTestingApi = true
-            apiTestStatus = "Testing connection..."
+            apiTestStatus = "Testing connection ($selectedModelId)..."
             try {
                 val res = activeMentorRepository().testConnection()
+                selectedModelId = apiKeyProvider.getSelectedModelId() ?: selectedModelId
                 apiTestStatus = res.fold(
                     onSuccess = { it },
                     onFailure = { "Error: ${it.message ?: "Connection failed"}" },
