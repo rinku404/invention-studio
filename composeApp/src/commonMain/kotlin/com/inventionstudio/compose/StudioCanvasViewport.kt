@@ -72,6 +72,7 @@ private enum class CanvasDragAction {
     ADJUST_IK_DEPTH,
     DRAG_GIZMO,
     ASSET_SCULPT_HANDLE,
+    ASSET_MOVE_PIVOT,
     ASSET_MOVE_NODE,
     ASSET_ROTATE_NODE,
     ASSET_BEND_NODE,
@@ -491,6 +492,19 @@ fun StudioCanvasViewport(
                                     activeSculptHandle?.let { controller.sculptSelectedAssetNode(it, dxCanvas, dyCanvas) }
                                 }
 
+                                CanvasDragAction.ASSET_MOVE_PIVOT -> {
+                                    val nid = activeAssetNodeId ?: controller.assetSelectedNodeId
+                                    val nd = nid?.let { id -> controller.editingAssetDraft.nodes.firstOrNull { it.id == id } }
+                                    if (nid != null && nd != null) {
+                                        controller.setAssetNodePivot(
+                                            nodeId = nid,
+                                            newPivotX = nd.pivotX + dxCanvas * 0.0045f,
+                                            newPivotY = nd.pivotY - dyCanvas * 0.0045f,
+                                            keepVolumeStationary = true,
+                                        )
+                                    }
+                                }
+
                                 CanvasDragAction.ASSET_MOVE_NODE -> {
                                     activeAssetNodeId?.let { nid ->
                                         controller.updateAssetNode(nid) { nd ->
@@ -604,7 +618,21 @@ private fun beginAssetEditorDrag(
         }
     }
 
-    // 2. Check joint balls
+    // 2. If Pivot tool is active, dragging anywhere slides the selected part's hinge inside the form!
+    if (controller.assetTool == AssetToolMode.PIVOT) {
+        val hitJoint = jointTargets.firstOrNull {
+            it.jointId != null && hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y) <= it.hitRadiusPx * 1.4f
+        }
+        val targetId = hitJoint?.jointId ?: controller.assetSelectedNodeId
+        if (targetId != null) {
+            controller.pushAssetUndo()
+            controller.selectAssetNode(targetId)
+            onPickedNode(targetId)
+            return CanvasDragAction.ASSET_MOVE_PIVOT
+        }
+    }
+
+    // 3. Check joint balls
     val hitJoint = jointTargets.firstOrNull {
         it.jointId != null && hypot(canvasPos.x - it.canvasPos.x, canvasPos.y - it.canvasPos.y) <= it.hitRadiusPx * 1.3f
     }
@@ -705,19 +733,30 @@ private fun DrawScope.drawFullScreenAssetEditorScene(
         outJointTargets.add(CanvasGizmoHitTarget(jointId = node.id, canvasPos = pt, hitRadiusPx = 38f))
     }
 
-    // Live On-Part S-Pen Sculpt Pull Handles on selected part (only when visible & unlocked!)
+    // Live On-Part S-Pen Sculpt Pull Handles OR Pivot Crosshair on selected part!
     val selNode = controller.selectedAssetNode()
     val selFrame = selNode?.let { solved.framesByNodeId[it.id] }
-    if (selNode != null && selNode.visible && !selNode.locked && selFrame != null && controller.assetTool == AssetToolMode.SCULPT) {
-        drawAssetPartSculptHandles(
-            node = selNode,
-            frame = selFrame,
-            cam = cam,
-            paperW = PAPER_W,
-            paperH = PAPER_H,
-            textMeasurer = textMeasurer,
-            outTargets = outSculptTargets,
-        )
+    if (selNode != null && selNode.visible && !selNode.locked && selFrame != null) {
+        if (controller.assetTool == AssetToolMode.SCULPT) {
+            drawAssetPartSculptHandles(
+                node = selNode,
+                frame = selFrame,
+                cam = cam,
+                paperW = PAPER_W,
+                paperH = PAPER_H,
+                textMeasurer = textMeasurer,
+                outTargets = outSculptTargets,
+            )
+        } else if (controller.assetTool == AssetToolMode.PIVOT) {
+            drawAssetPivotGizmo(
+                node = selNode,
+                frame = selFrame,
+                cam = cam,
+                paperW = PAPER_W,
+                paperH = PAPER_H,
+                textMeasurer = textMeasurer,
+            )
+        }
     }
 }
 

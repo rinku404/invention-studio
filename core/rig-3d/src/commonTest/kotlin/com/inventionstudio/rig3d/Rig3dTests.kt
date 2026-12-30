@@ -367,5 +367,18 @@ class Rig3dTests {
         val encoded = Json.encodeToString(CustomFormPresets.HamptonTorsoArms)
         val decoded = Json.decodeFromString<CustomFormBlueprint>(encoded)
         assertEquals(CustomFormPresets.HamptonTorsoArms, decoded)
+
+        // Movable pivot check: Base pivot (-0.5) places bottom face at y = 0; Top pivot (+0.5) places top face at y = 0
+        val basePivotNode = CustomFormNode(id = "Arm", shape = HamptonVolumeType.BOX, width = 1f, length = 2f, depth = 1f, pivotY = -0.5f)
+        val baseSolved = CustomFormKinematics.solve(CustomFormBlueprint("p1", "BaseTest", nodes = listOf(basePivotNode)))
+        val basePts = CustomFormKinematics.buildPartWireframePolylines(basePivotNode, baseSolved.framesByNodeId.getValue("Arm")).flatten()
+        assertEquals(0f, basePts.minOf { it.y }, 1e-3f)
+        assertEquals(2f, basePts.maxOf { it.y }, 1e-3f)
+
+        val topPivotNode = basePivotNode.copy(pivotY = 0.5f)
+        val topSolved = CustomFormKinematics.solve(CustomFormBlueprint("p2", "TopTest", nodes = listOf(topPivotNode)))
+        val topPts = CustomFormKinematics.buildPartWireframePolylines(topPivotNode, topSolved.framesByNodeId.getValue("Arm")).flatten()
+        assertEquals(-2f, topPts.minOf { it.y }, 1e-3f)
+        assertEquals(0f, topPts.maxOf { it.y }, 1e-3f)
     }
 }

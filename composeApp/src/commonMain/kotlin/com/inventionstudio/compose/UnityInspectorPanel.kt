@@ -524,6 +524,31 @@ private fun AssetEditorInspectorBody(controller: StudioController) {
                 { controller.updateAssetNode(selNode.id) { n -> n.copy(bottomTaper = it) } }, Modifier.weight(1f))
         }
 
+        // Movable Joint Pivot (Hinge) — Base / Center / Top presets + custom X/Y/Z!
+        Text("Joint Pivot (Hinge inside/outside form)", color = Color(0xFF22D3EE), fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+            SmallActionPill("Base", Color(0xFF06B6D4), kotlin.math.abs(selNode.pivotY + 0.5f) < 0.05f, Modifier.weight(1f)) {
+                controller.pushAssetUndo()
+                controller.setAssetNodePivot(selNode.id, newPivotX = 0f, newPivotY = -0.5f, newPivotZ = 0f)
+            }
+            SmallActionPill("Center", Color(0xFF06B6D4), kotlin.math.abs(selNode.pivotY) < 0.05f && kotlin.math.abs(selNode.pivotX) < 0.05f, Modifier.weight(1f)) {
+                controller.pushAssetUndo()
+                controller.setAssetNodePivot(selNode.id, newPivotX = 0f, newPivotY = 0f, newPivotZ = 0f)
+            }
+            SmallActionPill("Top", Color(0xFF06B6D4), kotlin.math.abs(selNode.pivotY - 0.5f) < 0.05f, Modifier.weight(1f)) {
+                controller.pushAssetUndo()
+                controller.setAssetNodePivot(selNode.id, newPivotX = 0f, newPivotY = 0.5f, newPivotZ = 0f)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            UnityAxisField("PX", GizmoColors.AxisX, selNode.pivotX, 0.02f, -2f..2f, 2, false, {},
+                { controller.setAssetNodePivot(selNode.id, newPivotX = it) }, Modifier.weight(1f))
+            UnityAxisField("PY", GizmoColors.AxisY, selNode.pivotY, 0.02f, -2f..2f, 2, false, {},
+                { controller.setAssetNodePivot(selNode.id, newPivotY = it) }, Modifier.weight(1f))
+            UnityAxisField("PZ", GizmoColors.AxisZ, selNode.pivotZ, 0.02f, -2f..2f, 2, false, {},
+                { controller.setAssetNodePivot(selNode.id, newPivotZ = it) }, Modifier.weight(1f))
+        }
+
         // Offset & Bend Rotation
         Text("Joint Offset & Angle", color = StudioColors.TextMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

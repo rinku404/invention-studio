@@ -38,6 +38,9 @@ data class CustomFormNode(
     val depth: Float = 0.6f,
     val topTaper: Float = 0.9f,
     val bottomTaper: Float = 0.9f,
+    val pivotX: Float = 0f,
+    val pivotY: Float = 0f,
+    val pivotZ: Float = 0f,
     val mirrorOf: String? = null,
     val visible: Boolean = true,
     val locked: Boolean = false
@@ -48,6 +51,21 @@ data class CustomFormNode(
         depth = depth.coerceIn(0.12f, 4.0f),
         topTaper = topTaper.coerceIn(0.02f, 2.2f),
         bottomTaper = bottomTaper.coerceIn(0.02f, 2.2f),
+        pivotX = pivotX.coerceIn(-2.0f, 2.0f),
+        pivotY = pivotY.coerceIn(-2.0f, 2.0f),
+        pivotZ = pivotZ.coerceIn(-2.0f, 2.0f),
+    )
+
+    /**
+     * Local offset of the volume's geometric center relative to its joint rotation pivot `(0, 0, 0)`.
+     * - `pivotY = -0.5f` ("Base"): volume extends `[0 .. +length]` above the joint hinge.
+     * - `pivotY =  0.0f` ("Center"): volume is centered `[-length/2 .. +length/2]`.
+     * - `pivotY = +0.5f` ("Top"): volume hangs `[-length .. 0]` below the joint hinge.
+     */
+    fun meshCenterOffsetLocal(): Vec3 = Vec3(
+        x = -pivotX * width,
+        y = -pivotY * length,
+        z = -pivotZ * depth,
     )
 }
 
@@ -140,8 +158,10 @@ object CustomFormKinematics {
         val hz = n.depth * 0.5f
         val tt = n.topTaper
         val bt = n.bottomTaper
+        val centerOff = n.meshCenterOffsetLocal()
 
-        fun w(x: Float, y: Float, z: Float): Vec3 = frame.localPointToWorld(Vec3(x, y, z))
+        fun w(x: Float, y: Float, z: Float): Vec3 =
+            frame.localPointToWorld(Vec3(x + centerOff.x, y + centerOff.y, z + centerOff.z))
 
         return when (n.shape) {
             HamptonVolumeType.BOX -> {

@@ -84,6 +84,16 @@ fun LeftToolRail(
                 onHoldEnd = { controller.endAssetToolClutch() },
             )
             RailIconButton(
+                icon = StudioIcon.TARGET_PICK,
+                label = "Pivot",
+                showLabel = showLabels,
+                selected = controller.assetTool == AssetToolMode.PIVOT,
+                accent = Color(0xFF06B6D4),
+                onClick = { controller.toggleAssetTool(AssetToolMode.PIVOT) },
+                onHoldStart = { controller.beginAssetToolClutch(AssetToolMode.PIVOT) },
+                onHoldEnd = { controller.endAssetToolClutch() },
+            )
+            RailIconButton(
                 icon = StudioIcon.MOVE,
                 label = "Move",
                 showLabel = showLabels,

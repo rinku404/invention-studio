@@ -310,14 +310,15 @@ fun DrawScope.drawAssetPartSculptHandles(
     val hx = n.width * 0.5f
     val hy = n.length * 0.5f
     val hz = n.depth * 0.5f
+    val cOff = n.meshCenterOffsetLocal()
 
     data class Spec(val kind: SculptHandleKind, val label: String, val color: Color, val anchorLocal: Vec3, val tipLocal: Vec3)
     val specs = listOf(
-        Spec(SculptHandleKind.LENGTH, "Len ${fmt2(n.length)}", GizmoColors.AxisY, Vec3(0f, hy, 0f), Vec3(0f, hy + 0.42f, 0f)),
-        Spec(SculptHandleKind.WIDTH, "W ${fmt2(n.width)}", GizmoColors.AxisX, Vec3(hx, 0f, 0f), Vec3(hx + 0.42f, 0f, 0f)),
-        Spec(SculptHandleKind.DEPTH, "D ${fmt2(n.depth)}", GizmoColors.AxisZ, Vec3(0f, 0f, hz), Vec3(0f, 0f, hz + 0.42f)),
-        Spec(SculptHandleKind.TOP_TAPER, "Top ${(n.topTaper * 100f).roundToInt()}%", GizmoColors.TaperAmber, Vec3(0f, hy, 0f), Vec3(hx * n.topTaper + 0.34f, hy, 0f)),
-        Spec(SculptHandleKind.BOTTOM_TAPER, "Bot ${(n.bottomTaper * 100f).roundToInt()}%", GizmoColors.TaperDeepAmber, Vec3(0f, -hy, 0f), Vec3(hx * n.bottomTaper + 0.34f, -hy, 0f)),
+        Spec(SculptHandleKind.LENGTH, "Len ${fmt2(n.length)}", GizmoColors.AxisY, cOff + Vec3(0f, hy, 0f), cOff + Vec3(0f, hy + 0.42f, 0f)),
+        Spec(SculptHandleKind.WIDTH, "W ${fmt2(n.width)}", GizmoColors.AxisX, cOff + Vec3(hx, 0f, 0f), cOff + Vec3(hx + 0.42f, 0f, 0f)),
+        Spec(SculptHandleKind.DEPTH, "D ${fmt2(n.depth)}", GizmoColors.AxisZ, cOff + Vec3(0f, 0f, hz), cOff + Vec3(0f, 0f, hz + 0.42f)),
+        Spec(SculptHandleKind.TOP_TAPER, "Top ${(n.topTaper * 100f).roundToInt()}%", GizmoColors.TaperAmber, cOff + Vec3(0f, hy, 0f), cOff + Vec3(hx * n.topTaper + 0.34f, hy, 0f)),
+        Spec(SculptHandleKind.BOTTOM_TAPER, "Bot ${(n.bottomTaper * 100f).roundToInt()}%", GizmoColors.TaperDeepAmber, cOff + Vec3(0f, -hy, 0f), cOff + Vec3(hx * n.bottomTaper + 0.34f, -hy, 0f)),
     )
 
     for (s in specs) {
@@ -347,6 +348,47 @@ fun DrawScope.drawAssetPartSculptHandles(
         )
         outTargets.add(CanvasGizmoHitTarget(sculptHandle = s.kind, canvasPos = tip, hitRadiusPx = 46f))
     }
+}
+
+/**
+ * Draws a bright Pivot crosshair directly on the joint hinge + dashed tether to the form's geometric center
+ * so the artist can drag the pivot anywhere inside/outside the form with the S-Pen!
+ */
+fun DrawScope.drawAssetPivotGizmo(
+    node: CustomFormNode,
+    frame: JointWorldFrame,
+    cam: OrbitCamera,
+    paperW: Float,
+    paperH: Float,
+    textMeasurer: TextMeasurer,
+) {
+    val pivotProj = cam.project(frame.position)
+    val meshCenterProj = cam.project(frame.localPointToWorld(node.meshCenterOffsetLocal()))
+    if (!pivotProj.isInFrontOfCamera) return
+    val p2 = Offset(pivotProj.normalized2D.x * paperW, pivotProj.normalized2D.y * paperH)
+
+    if (meshCenterProj.isInFrontOfCamera) {
+        val m2 = Offset(meshCenterProj.normalized2D.x * paperW, meshCenterProj.normalized2D.y * paperH)
+        drawLine(
+            color = GizmoColors.TaperAmber.copy(alpha = 0.85f),
+            start = m2,
+            end = p2,
+            strokeWidth = 2.6f,
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)),
+        )
+        drawCircle(color = GizmoColors.TaperAmber.copy(alpha = 0.7f), radius = 5f, center = m2)
+    }
+
+    val crossR = 26f
+    drawCircle(color = Color(0xFF06B6D4), radius = 18f, center = p2, style = Stroke(width = 3.2f))
+    drawLine(Color(0xFF06B6D4), Offset(p2.x - crossR, p2.y), Offset(p2.x + crossR, p2.y), strokeWidth = 3f, cap = StrokeCap.Round)
+    drawLine(Color(0xFF06B6D4), Offset(p2.x, p2.y - crossR), Offset(p2.x, p2.y + crossR), strokeWidth = 3f, cap = StrokeCap.Round)
+    drawGizmoBadge(
+        center = Offset(p2.x, p2.y - 36f),
+        text = "Pivot (${fmt2(node.pivotX)}, ${fmt2(node.pivotY)}, ${fmt2(node.pivotZ)})",
+        bg = Color(0xE60891B2),
+        textMeasurer = textMeasurer,
+    )
 }
 
 private fun DrawScope.drawArrowSegment(start: Offset, end: Offset, color: Color, width: Float, headLen: Float) {

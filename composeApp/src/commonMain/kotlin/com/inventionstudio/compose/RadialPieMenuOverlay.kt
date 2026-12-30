@@ -68,9 +68,8 @@ fun RadialPieMenuOverlay(
             PieSlice(StudioIcon.ADJUST, "Bend", StudioColors.HamptonViolet, controller.assetTool == AssetToolMode.BEND) {
                 controller.toggleAssetTool(AssetToolMode.BEND)
             },
-            PieSlice(StudioIcon.MIRROR, "Mirror", StudioColors.HamptonViolet, controller.assetMirrorLR) {
-                controller.assetMirrorLR = !controller.assetMirrorLR
-                controller.showToast(if (controller.assetMirrorLR) "Mirror L/R ON" else "Mirror L/R OFF")
+            PieSlice(StudioIcon.TARGET_PICK, "Pivot", Color(0xFF06B6D4), controller.assetTool == AssetToolMode.PIVOT) {
+                controller.toggleAssetTool(AssetToolMode.PIVOT)
             },
         )
     } else {

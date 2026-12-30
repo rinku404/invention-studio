@@ -78,6 +78,7 @@ enum class AssetToolMode {
     NONE,
     SCULPT,
     PULL_JOINT,
+    PIVOT,
     MOVE,
     ROTATE,
     BEND,
@@ -1300,6 +1301,9 @@ class StudioController(
                         depth = updatedTarget.depth,
                         topTaper = updatedTarget.topTaper,
                         bottomTaper = updatedTarget.bottomTaper,
+                        pivotX = -updatedTarget.pivotX,
+                        pivotY = updatedTarget.pivotY,
+                        pivotZ = updatedTarget.pivotZ,
                     ).coerced()
                     else -> nd
                 }
@@ -1330,6 +1334,39 @@ class StudioController(
             },
         )
         showToast(if (nextLocked) "Locked ${target.name}" else "Unlocked ${target.name}")
+    }
+
+    /**
+     * Moves the joint pivot inside/outside the form while keeping the 3D volume stationary in world space
+     * (just like Blender "Affect Only Origins")!
+     */
+    fun setAssetNodePivot(
+        nodeId: String,
+        newPivotX: Float? = null,
+        newPivotY: Float? = null,
+        newPivotZ: Float? = null,
+        keepVolumeStationary: Boolean = true,
+    ) {
+        updateAssetNode(nodeId) { nd ->
+            val targetPx = (newPivotX ?: nd.pivotX).coerceIn(-2.0f, 2.0f)
+            val targetPy = (newPivotY ?: nd.pivotY).coerceIn(-2.0f, 2.0f)
+            val targetPz = (newPivotZ ?: nd.pivotZ).coerceIn(-2.0f, 2.0f)
+            if (keepVolumeStationary) {
+                val dPx = targetPx - nd.pivotX
+                val dPy = targetPy - nd.pivotY
+                val dPz = targetPz - nd.pivotZ
+                nd.copy(
+                    pivotX = targetPx,
+                    pivotY = targetPy,
+                    pivotZ = targetPz,
+                    offsetX = (nd.offsetX + dPx * nd.width).coerceIn(-6f, 6f),
+                    offsetY = (nd.offsetY + dPy * nd.length).coerceIn(-6f, 6f),
+                    offsetZ = (nd.offsetZ + dPz * nd.depth).coerceIn(-6f, 6f),
+                )
+            } else {
+                nd.copy(pivotX = targetPx, pivotY = targetPy, pivotZ = targetPz)
+            }
+        }
     }
 
     fun sculptSelectedAssetNode(handle: SculptHandleKind, deltaCanvasX: Float, deltaCanvasY: Float) {
