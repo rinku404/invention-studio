@@ -484,6 +484,14 @@ class StudioController(
         updateCharPoseLive(charLayer.id, updatedPose)
     }
 
+    fun setActiveCharacterViewYaw(yawDeg: Float, label: String) {
+        val charLayer = targetCharacterLayer() ?: return
+        pushUndoCheckpointForRigDrag()
+        val nextCam = charLayer.pose.camera.copy(yawDeg = yawDeg, pitchDeg = 0f)
+        updateCharPoseLive(charLayer.id, charLayer.pose.copy(camera = nextCam, lockedDrawingCamera = null))
+        showToast("View: $label")
+    }
+
     fun orbitActiveCharacterCamera(deltaYawDeg: Float, deltaPitchDeg: Float) {
         val charLayer = targetCharacterLayer() ?: return
         val cam = charLayer.pose.camera
@@ -583,10 +591,17 @@ class StudioController(
 
                 val result = activeMentorRepository().fitWireframeToGesture(blueprint, payload)
                 result.onSuccess { response ->
-                    val newPose = response.pose.copy(characterId = blueprint.id)
+                    val alignedPose = SketchPoseFitter.alignPoseScaleAndPositionToStrokes(
+                        blueprint = blueprint,
+                        pose = response.pose.copy(characterId = blueprint.id),
+                        strokes = combinedStrokes,
+                        canvasWidth = w,
+                        canvasHeight = h,
+                        viewportAspect = viewportAspect,
+                    )
                     commitTreeChange(
                         LayerTreeOps.updateById(layerTree, charLayer.id) { item ->
-                            if (item is Character3DLayerItem) item.copy(pose = newPose, visible = true) else item
+                            if (item is Character3DLayerItem) item.copy(pose = alignedPose, visible = true) else item
                         },
                     )
                     selectedJoint = null

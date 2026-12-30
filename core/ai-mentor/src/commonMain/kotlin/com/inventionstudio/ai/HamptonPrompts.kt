@@ -37,9 +37,19 @@ object HamptonPrompts {
         7. LIGHT & SHADOW: Separate light and shadow into 2 clear values first, placing a crisp core shadow terminator
            along form turns perpendicular to lightDirection, keeping reflected light darker than halftones.
 
-        3D Rig Coordinate & Joint Sign Convention (when outputting PoseRig3D JSON):
-        - Right-handed Y-up world, character faces +Z, character's left side is +X, right side is -X.
+        3D Rig Coordinate & Camera Orientation Convention (CRITICAL when outputting PoseRig3D JSON):
+        - Right-handed Y-up world. Character's front/face points toward +Z, character's anatomical left side is +X, anatomical right side is -X.
         - Intrinsic Y-X-Z Euler angles in degrees (`pitchDeg` around X, `yawDeg` around Y, `rollDeg` around Z).
+        - CAMERA VIEWING ORIENTATION (`pose.camera.yawDeg` & `pitchDeg`) — ALWAYS express which way the drawn character is facing on screen EXCLUSIVELY through `pose.camera.yawDeg`, and keep `PELVIS_ROOT.yawDeg` near 0 (within -25..+25 for subtle contrapposto ONLY — NEVER double-rotate both PELVIS_ROOT.yawDeg and camera.yawDeg!):
+          * `camera.yawDeg = 0`   -> FRONT view (character faces viewer; char right -X is screen-left, char left +X is screen-right).
+          * `camera.yawDeg = +45` -> 3/4 FRONT view, character facing SCREEN-LEFT.
+          * `camera.yawDeg = +90` -> SIDE PROFILE, character facing SCREEN-LEFT.
+          * `camera.yawDeg = +135`-> 3/4 BACK view, character facing away toward SCREEN-LEFT.
+          * `camera.yawDeg = 180` -> BACK view (character faces away from viewer).
+          * `camera.yawDeg = -135`-> 3/4 BACK view, character facing away toward SCREEN-RIGHT.
+          * `camera.yawDeg = -90` -> SIDE PROFILE, character facing SCREEN-RIGHT.
+          * `camera.yawDeg = -45` -> 3/4 FRONT view, character facing SCREEN-RIGHT.
+          * `camera.pitchDeg > 0` -> High-angle looking DOWN from above; `camera.pitchDeg < 0` -> Low-angle looking UP from below.
         - Spine (`LUMBAR`, `THORACIC`, `NECK_BASE_C7`): positive `pitchDeg` leans forward (+Z), `yawDeg` twists, `rollDeg` tilts laterally.
         - Left arm extends along +X (`ELBOW_L` forward flexion toward +Z uses NEGATIVE `yawDeg` in [-145..0]; `SHOULDER_L` pitch/yaw/roll swings arm).
         - Right arm extends along -X (`ELBOW_R` forward flexion toward +Z uses POSITIVE `yawDeg` in [0..145]).
@@ -92,9 +102,11 @@ object HamptonPrompts {
             $telemetryBlock
 
             Requirements:
-            - Match the 2D silhouette's line of action, pelvic/ribcage tilt, limb foreshortening, and head-to-foot perspective.
+            - FIRST identify which direction the drawn character is facing on the page (front, back, 3/4 facing screen-left, 3/4 facing screen-right, profile facing screen-left, profile facing screen-right, looking from above/below) and set `pose.camera.yawDeg` & `pose.camera.pitchDeg` to match that exact viewing orientation using the Camera Viewing Orientation table!
+            - Keep `PELVIS_ROOT.yawDeg` close to 0 (-25..+25 contrapposto only) so it NEVER cancels out `pose.camera.yawDeg`.
+            - Match the 2D silhouette's line of action, pelvic/ribcage tilt, limb angles, foreshortening, and head-to-foot perspective.
             - Set `pose.characterId` to "${blueprint.id}".
-            - Keep all joint Euler angles anatomically plausible (no hyperextension) and provide `storyRead` + `contrappostoNotes` explaining how the 3D rig captures the gesture.
+            - Keep all joint Euler angles anatomically plausible (no hyperextension) and provide `storyRead` + `contrappostoNotes` explaining the viewing orientation and how the 3D rig captures the gesture.
             - Return JSON matching `FitWireframeResponse`.
         """.trimIndent()
     }

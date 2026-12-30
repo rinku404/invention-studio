@@ -9,25 +9,108 @@ import com.inventionstudio.rig3d.IkSolver3D
 import com.inventionstudio.rig3d.JointId
 import com.inventionstudio.rig3d.JointRomConstraints
 import com.inventionstudio.rig3d.PoseRig3D
-import com.inventionstudio.rig3d.ProjectedRigScene
 import com.inventionstudio.rig3d.RAD_TO_DEG
 import com.inventionstudio.rig3d.RigKinematics
 import com.inventionstudio.rig3d.Vec2
 import com.inventionstudio.rig3d.Vec3
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.sin
 import kotlin.math.tan
 
 /**
- * Pure-Kotlin on-device 3D-constrained sketch-to-pose fitter.
- * Analyzes hand-drawn sketch strokes to align scale, position, spine lean, head tilt,
- * and 3D-constrained IK arms & legs (including raised/overhead arms and wide stances)
- * onto the selected [CharacterBlueprint]'s exact proportions.
+ * Pure-Kotlin on-device 3D-constrained sketch-to-pose fitter and post-LLM scale/position aligner.
+ *
+ * Preserves the character's 3D viewing orientation (`camera.yawDeg` and `camera.pitchDeg`),
+ * aligns 2D screen tilt/roll, scale, and root position directly to the sketch's bounds, and solves
+ * 3D-constrained IK arms & legs in the active camera view.
  */
 object SketchPoseFitter {
 
+    /**
+     * Keeps a Gemini-generated (or existing) 3D pose's exact joint angles and camera viewing orientation
+     * (`yawDeg`, `pitchDeg`), while solving `camera.distance` and `rootPosition` so the projected 3D rig
+     * overlays the drawn sketch at the exact screen position and size.
+     */
+    fun alignPoseScaleAndPositionToStrokes(
+        blueprint: CharacterBlueprint,
+        pose: PoseRig3D,
+        strokes: List<VectorStroke>,
+        canvasWidth: Float,
+        canvasHeight: Float,
+        viewportAspect: Float,
+    ): PoseRig3D {
+        val pts = collectNormalizedPoints(strokes, canvasWidth, canvasHeight)
+        if (pts.size < 4) return pose
+
+        var minX = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (p in pts) {
+            if (p.x < minX) minX = p.x
+            if (p.x > maxX) maxX = p.x
+            if (p.y < minY) minY = p.y
+            if (p.y > maxY) maxY = p.y
+        }
+        val sketchHeight = (maxY - minY).coerceIn(0.14f, 0.92f)
+        val sketchWidth = (maxX - minX).coerceIn(0.06f, 0.92f)
+        val sketchCenterX = (minX + maxX) * 0.5f
+        val sketchCenterY = (minY + maxY) * 0.5f
+        val sketchSpan = max(sketchHeight, sketchWidth * 0.85f)
+
+        var aligned = pose.copy(
+            characterId = blueprint.id,
+            lockedDrawingCamera = null,
+        )
+
+        // 2-pass exact camera distance & root X/Y alignment in the pose's OWN camera view!
+        repeat(2) {
+            val solved = RigKinematics.solveWorldPositions(blueprint, aligned)
+            val scene = HamptonFormsBuilder.buildScene(blueprint, aligned, solved, viewportAspect)
+            if (scene.jointHandles.isEmpty()) return aligned
+
+            val rMinX = scene.jointHandles.minOf { it.pos.x }
+            val rMaxX = scene.jointHandles.maxOf { it.pos.x }
+            val rMinY = scene.jointHandles.minOf { it.pos.y }
+            val rMaxY = scene.jointHandles.maxOf { it.pos.y }
+            val rigH = (rMaxY - rMinY).coerceAtLeast(0.06f)
+            val rigW = (rMaxX - rMinX).coerceAtLeast(0.04f)
+            val rigSpan = max(rigH, rigW * 0.85f)
+
+            val scaleAdjust = (rigSpan / sketchSpan).coerceIn(0.45f, 2.2f)
+            val nextDist = (aligned.camera.distance * scaleAdjust).coerceIn(4.5f, 24.5f)
+            aligned = aligned.copy(camera = aligned.camera.copy(distance = nextDist))
+
+            val solved2 = RigKinematics.solveWorldPositions(blueprint, aligned)
+            val scene2 = HamptonFormsBuilder.buildScene(blueprint, aligned, solved2, viewportAspect)
+            val rCx = (scene2.jointHandles.minOf { it.pos.x } + scene2.jointHandles.maxOf { it.pos.x }) * 0.5f
+            val rCy = (scene2.jointHandles.minOf { it.pos.y } + scene2.jointHandles.maxOf { it.pos.y }) * 0.5f
+
+            val cam = aligned.camera.toOrbitCamera(viewportAspect)
+            val worldShift = cam.unprojectScreenDelta(
+                deltaNormalized2D = Vec2(sketchCenterX - rCx, sketchCenterY - rCy),
+                depth = nextDist,
+            )
+            aligned = aligned.copy(
+                rootPosition = Vec3(
+                    x = (aligned.rootPosition.x + worldShift.x).coerceIn(-10f, 10f),
+                    y = (aligned.rootPosition.y + worldShift.y).coerceIn(-6f, 6f),
+                    z = (aligned.rootPosition.z + worldShift.z).coerceIn(-10f, 10f),
+                ),
+            )
+        }
+        return aligned
+    }
+
+    /**
+     * On-device sketch fitter: preserves the active character's current 3D viewing angle
+     * (`camera.yawDeg` & `camera.pitchDeg`), matches overall 2D tilt/orientation via PCA,
+     * aligns scale & position, and solves 3D-constrained IK for arms and legs in that view.
+     */
     fun fitPoseToStrokes(
         blueprint: CharacterBlueprint,
         currentPose: PoseRig3D,
@@ -43,228 +126,209 @@ object SketchPoseFitter {
         var maxX = Float.NEGATIVE_INFINITY
         var minY = Float.POSITIVE_INFINITY
         var maxY = Float.NEGATIVE_INFINITY
+        var sumX = 0f
+        var sumY = 0f
         for (p in pts) {
             if (p.x < minX) minX = p.x
             if (p.x > maxX) maxX = p.x
             if (p.y < minY) minY = p.y
             if (p.y > maxY) maxY = p.y
+            sumX += p.x
+            sumY += p.y
         }
 
+        val meanX = sumX / pts.size
+        val meanY = sumY / pts.size
         val sketchHeight = (maxY - minY).coerceIn(0.14f, 0.92f)
         val sketchWidth = (maxX - minX).coerceIn(0.06f, 0.92f)
 
-        // Find torso core X using median/mean of middle vertical band (25%..62%) so an outstretched
-        // arm on one side doesn't bias the body center sideways!
-        val torsoPts = pts.filter { it.y in (minY + sketchHeight * 0.24f)..(minY + sketchHeight * 0.62f) }
-        val coreX = if (torsoPts.isNotEmpty()) {
-            val sortedX = torsoPts.map { it.x }.sorted()
-            sortedX[sortedX.size / 2]
-        } else {
-            (minX + maxX) * 0.5f
-        }
-
-        // Estimate head top vs raised hands: look near coreX within 0.22 * sketchHeight horizontally
-        val coreHalfSpan = max(sketchHeight * 0.16f, sketchWidth * 0.28f)
-        val centralPts = pts.filter { abs(it.x - coreX) <= coreHalfSpan }
-        val headTopY = centralPts.minOfOrNull { it.y } ?: minY
-        val footBottomY = pts.maxOfOrNull { it.y } ?: maxY
-        val bodyHeight = (footBottomY - headTopY).coerceIn(0.14f, 0.92f)
-        val bodyCenterY = (headTopY + footBottomY) * 0.5f
-
-        // 1. Clean front-facing camera scaled so the character's head-to-foot height matches bodyHeight
+        // 1. Preserve the user's current viewing orientation (yawDeg & pitchDeg)!
+        val preservedYawDeg = currentPose.effectiveCamera.yawDeg
+        val preservedPitchDeg = currentPose.effectiveCamera.pitchDeg
         val fovDeg = currentPose.effectiveCamera.fovDeg.coerceIn(24f, 60f)
         val fovRad = fovDeg * DEG_TO_RAD
         val halfTan = tan(fovRad * 0.5f).coerceAtLeast(0.15f)
         val charHeight = blueprint.dimensions.headHeightUnits
-        var desiredDistance = (charHeight / (2f * halfTan * bodyHeight)).coerceIn(4.8f, 24.0f)
+        val initialDist = (charHeight / (2f * halfTan * max(sketchHeight, sketchWidth * 0.75f))).coerceIn(4.8f, 24.0f)
 
-        var fitted = frontFacingNeutralPose(blueprint).copy(
+        var fitted = PoseRig3D.neutral(blueprint).copy(
             camera = currentPose.effectiveCamera.copy(
-                yawDeg = 0f,
-                pitchDeg = 0f,
+                yawDeg = preservedYawDeg,
+                pitchDeg = preservedPitchDeg,
                 fovDeg = fovDeg,
-                distance = desiredDistance,
+                distance = initialDist,
                 targetY = charHeight * 0.5f,
-                horizonNormalizedY = 0.5f,
             ),
             lockedDrawingCamera = null,
             lightDirection = currentPose.lightDirection,
             allowStretch = currentPose.allowStretch,
         )
 
-        // 2-pass exact bounding alignment (distance + root X/Y) so projected head->ankle matches sketch
-        repeat(2) {
-            val cam = fitted.camera.toOrbitCamera(viewportAspect)
-            val solved = RigKinematics.solveWorldPositions(blueprint, fitted)
-            val scene = HamptonFormsBuilder.buildScene(blueprint, fitted, solved, viewportAspect)
-            val headPos = scene.jointHandles.firstOrNull { it.jointId == JointId.CRANIUM }?.pos
-            val footL = scene.jointHandles.firstOrNull { it.jointId == JointId.ANKLE_L }?.pos
-            val footR = scene.jointHandles.firstOrNull { it.jointId == JointId.ANKLE_R }?.pos
-            val rigTop = (headPos?.y ?: 0.15f) - (bodyHeight / charHeight) * 0.45f
-            val rigBottom = max(footL?.y ?: 0.85f, footR?.y ?: 0.85f)
-            val rigHeight = (rigBottom - rigTop).coerceAtLeast(0.08f)
-
-            val scaleAdjust = (rigHeight / bodyHeight).coerceIn(0.65f, 1.55f)
-            desiredDistance = (fitted.camera.distance * scaleAdjust).coerceIn(4.8f, 24.0f)
-            fitted = fitted.copy(camera = fitted.camera.copy(distance = desiredDistance))
-
-            val solved2 = RigKinematics.solveWorldPositions(blueprint, fitted)
-            val scene2 = HamptonFormsBuilder.buildScene(blueprint, fitted, solved2, viewportAspect)
-            val pelvisPos = scene2.jointHandles.firstOrNull { it.jointId == JointId.PELVIS_ROOT }?.pos
-                ?: Vec2(0.5f, 0.5f)
-            val top2 = (scene2.jointHandles.firstOrNull { it.jointId == JointId.CRANIUM }?.pos?.y ?: 0.15f) -
-                (bodyHeight / charHeight) * 0.45f
-            val bot2 = max(
-                scene2.jointHandles.firstOrNull { it.jointId == JointId.ANKLE_L }?.pos?.y ?: 0.85f,
-                scene2.jointHandles.firstOrNull { it.jointId == JointId.ANKLE_R }?.pos?.y ?: 0.85f,
-            )
-            val rigCenterY = (top2 + bot2) * 0.5f
-            val shiftWorld = fitted.camera.toOrbitCamera(viewportAspect).unprojectScreenDelta(
-                deltaNormalized2D = Vec2(coreX - pelvisPos.x, bodyCenterY - rigCenterY),
-                depth = desiredDistance,
-            )
-            fitted = fitted.copy(
-                rootPosition = Vec3(
-                    x = (fitted.rootPosition.x + shiftWorld.x).coerceIn(-10f, 10f),
-                    y = (fitted.rootPosition.y + shiftWorld.y).coerceIn(-6f, 6f),
-                    z = 0f,
-                ),
-            )
+        // 2. Estimate overall body tilt (2D PCA major axis) so diagonal/leaning/sideways sketches
+        // orient the character along the drawn axis!
+        var covXX = 0f
+        var covYY = 0f
+        var covXY = 0f
+        for (p in pts) {
+            val dx = (p.x - meanX) * viewportAspect
+            val dy = p.y - meanY
+            covXX += dx * dx
+            covYY += dy * dy
+            covXY += dx * dy
         }
-
-        // 3. Spine lean & head tilt from vertical core bands
-        fun coreBandX(t0: Float, t1: Float): Float? {
-            val y0 = headTopY + bodyHeight * t0
-            val y1 = headTopY + bodyHeight * t1
-            val band = centralPts.filter { it.y in y0..y1 }
-            return if (band.isNotEmpty()) band.map { it.x }.average().toFloat() else null
+        // Major eigenvector angle in screen space (0 = horizontal right, +90 = downward)
+        val pcaRad = 0.5f * atan2(2f * covXY, covXX - covYY)
+        var ux = cos(pcaRad)
+        var uy = sin(pcaRad)
+        // Ensure axis points UPWARD (negative screen Y) unless nearly horizontal
+        if (uy > 0f) {
+            ux = -ux
+            uy = -uy
         }
+        // Tilt angle relative to straight up (0, -1): positive = leaning screen-right, negative = screen-left
+        val rawTiltDeg = atan2(ux, -uy) * RAD_TO_DEG
+        val clampedTiltDeg = rawTiltDeg.coerceIn(-75f, 75f)
 
-        val headX = coreBandX(0.00f, 0.16f) ?: coreX
-        val chestX = coreBandX(0.20f, 0.44f) ?: coreX
-        val pelvisX = coreBandX(0.45f, 0.62f) ?: coreX
-
-        val spineLeanDeg = (atan2(chestX - pelvisX, (0.24f * bodyHeight).coerceAtLeast(0.04f)) * RAD_TO_DEG * 0.75f)
-            .coerceIn(-34f, 34f)
-        val headTiltDeg = (atan2(headX - chestX, (0.22f * bodyHeight).coerceAtLeast(0.04f)) * RAD_TO_DEG * 0.65f)
-            .coerceIn(-28f, 28f)
-
+        // Map screen-plane tilt into world pelvis pitch/roll respecting the current camera yaw!
+        val yawRad = preservedYawDeg * DEG_TO_RAD
+        val cosYaw = cos(yawRad)
+        val sinYaw = sin(yawRad)
         val rots = fitted.jointRotations.toMutableMap()
         rots[JointId.PELVIS_ROOT] = JointRomConstraints.clamp(
             JointId.PELVIS_ROOT,
-            EulerAngles(0f, 0f, -spineLeanDeg * 0.25f),
+            EulerAngles(
+                pitchDeg = -clampedTiltDeg * sinYaw * 0.55f,
+                yawDeg = 0f,
+                rollDeg = -clampedTiltDeg * cosYaw * 0.55f,
+            ),
         )
         rots[JointId.LUMBAR] = JointRomConstraints.clamp(
             JointId.LUMBAR,
-            EulerAngles(0f, 0f, -spineLeanDeg * 0.50f),
+            EulerAngles(
+                pitchDeg = -clampedTiltDeg * sinYaw * 0.25f,
+                yawDeg = 0f,
+                rollDeg = -clampedTiltDeg * cosYaw * 0.25f,
+            ),
         )
         rots[JointId.THORACIC] = JointRomConstraints.clamp(
             JointId.THORACIC,
-            EulerAngles(0f, 0f, -spineLeanDeg * 0.45f),
-        )
-        rots[JointId.CRANIUM] = JointRomConstraints.clamp(
-            JointId.CRANIUM,
-            EulerAngles(0f, 0f, -headTiltDeg),
+            EulerAngles(
+                pitchDeg = -clampedTiltDeg * sinYaw * 0.20f,
+                yawDeg = 0f,
+                rollDeg = -clampedTiltDeg * cosYaw * 0.20f,
+            ),
         )
         fitted = fitted.copy(jointRotations = rots)
 
-        // 4. Detect arms (including raised arms above head!) & legs relative to projected shoulders & hips
+        // 3. Align exact scale & screen position onto the sketch in the preserved camera view
+        fitted = alignPoseScaleAndPositionToStrokes(
+            blueprint = blueprint,
+            pose = fitted,
+            strokes = strokes,
+            canvasWidth = canvasWidth,
+            canvasHeight = canvasHeight,
+            viewportAspect = viewportAspect,
+        )
+
+        // 4. Detect arms & legs relative to projected shoulders/hips in the CURRENT view orientation
         val preSolved = RigKinematics.solveWorldPositions(blueprint, fitted)
         val preScene = HamptonFormsBuilder.buildScene(blueprint, fitted, preSolved, viewportAspect)
-        val shoulderL = preScene.jointHandles.firstOrNull { it.jointId == JointId.SHOULDER_L }?.pos ?: Vec2(chestX - 0.08f, headTopY + bodyHeight * 0.22f)
-        val shoulderR = preScene.jointHandles.firstOrNull { it.jointId == JointId.SHOULDER_R }?.pos ?: Vec2(chestX + 0.08f, headTopY + bodyHeight * 0.22f)
-        val hipL = preScene.jointHandles.firstOrNull { it.jointId == JointId.HIP_L }?.pos ?: Vec2(pelvisX - 0.05f, headTopY + bodyHeight * 0.52f)
-        val hipR = preScene.jointHandles.firstOrNull { it.jointId == JointId.HIP_R }?.pos ?: Vec2(pelvisX + 0.05f, headTopY + bodyHeight * 0.52f)
+        val shoulderL = preScene.jointHandles.firstOrNull { it.jointId == JointId.SHOULDER_L }?.pos
+        val shoulderR = preScene.jointHandles.firstOrNull { it.jointId == JointId.SHOULDER_R }?.pos
+        val hipL = preScene.jointHandles.firstOrNull { it.jointId == JointId.HIP_L }?.pos
+        val hipR = preScene.jointHandles.firstOrNull { it.jointId == JointId.HIP_R }?.pos
+        val cranium = preScene.jointHandles.firstOrNull { it.jointId == JointId.CRANIUM }?.pos
+        val pelvis = preScene.jointHandles.firstOrNull { it.jointId == JointId.PELVIS_ROOT }?.pos
 
-        val headRadiusX = bodyHeight * 0.095f
-        val torsoHalfW = bodyHeight * 0.085f
-        val upperCutoffY = headTopY + bodyHeight * 0.66f
-        val lowerStartY = headTopY + bodyHeight * 0.64f
+        if (shoulderL == null || shoulderR == null || hipL == null || hipR == null || cranium == null || pelvis == null) {
+            return fitted
+        }
 
-        // Left arm target: point on screen-left (note: in front-facing view, character's RIGHT arm is on screen-left,
-        // character's LEFT arm is on screen-right — match by whichever shoulder is closer horizontally!)
-        val leftScreenShoulderId = if (shoulderL.x < shoulderR.x) JointId.SHOULDER_L else JointId.SHOULDER_R
-        val leftScreenWristId = if (shoulderL.x < shoulderR.x) JointId.WRIST_L else JointId.WRIST_R
-        val rightScreenWristId = if (shoulderL.x < shoulderR.x) JointId.WRIST_R else JointId.WRIST_L
-        val leftScreenShoulderPos = if (shoulderL.x < shoulderR.x) shoulderL else shoulderR
-        val rightScreenShoulderPos = if (shoulderL.x < shoulderR.x) shoulderR else shoulderL
+        val chestX = (shoulderL.x + shoulderR.x) * 0.5f
+        val chestY = (shoulderL.y + shoulderR.y) * 0.5f
+        val pelvisX = pelvis.x
+        val pelvisY = pelvis.y
+        val headRadius = sketchHeight * 0.11f
+        val torsoHalfW = sketchHeight * 0.085f
 
-        val leftScreenAnkleId = if (hipL.x < hipR.x) JointId.ANKLE_L else JointId.ANKLE_R
-        val rightScreenAnkleId = if (hipL.x < hipR.x) JointId.ANKLE_R else JointId.ANKLE_L
-        val leftScreenHipPos = if (hipL.x < hipR.x) hipL else hipR
-        val rightScreenHipPos = if (hipL.x < hipR.x) hipR else hipL
+        val isProfileView = abs(sinYaw) > 0.72f
+        val screenLeftWristId = if (shoulderL.x <= shoulderR.x) JointId.WRIST_L else JointId.WRIST_R
+        val screenRightWristId = if (shoulderL.x <= shoulderR.x) JointId.WRIST_R else JointId.WRIST_L
+        val screenLeftShoulder = if (shoulderL.x <= shoulderR.x) shoulderL else shoulderR
+        val screenRightShoulder = if (shoulderL.x <= shoulderR.x) shoulderR else shoulderL
 
-        // Find farthest arm tip on screen-left and screen-right outside head/torso core
+        val screenLeftAnkleId = if (hipL.x <= hipR.x) JointId.ANKLE_L else JointId.ANKLE_R
+        val screenRightAnkleId = if (hipL.x <= hipR.x) JointId.ANKLE_R else JointId.ANKLE_L
+        val screenLeftHip = if (hipL.x <= hipR.x) hipL else hipR
+        val screenRightHip = if (hipL.x <= hipR.x) hipR else hipL
+
         var leftArmTarget: Vec2? = null
         var leftArmScore = 0f
         var rightArmTarget: Vec2? = null
         var rightArmScore = 0f
 
         for (p in pts) {
-            if (p.y > upperCutoffY) continue
-            val isInHeadCore = p.y < headTopY + bodyHeight * 0.19f && abs(p.x - headX) < headRadiusX
-            if (isInHeadCore) continue
-            val isInTorsoCore = p.y >= headTopY + bodyHeight * 0.19f && abs(p.x - chestX) < torsoHalfW
-            if (isInTorsoCore) continue
+            if (p.y > pelvisY + sketchHeight * 0.22f) continue
+            if (hypot(p.x - cranium.x, p.y - cranium.y) < headRadius) continue
+            if (!isProfileView && p.y > cranium.y + headRadius * 0.5f && abs(p.x - chestX) < torsoHalfW) continue
 
             if (p.x < chestX) {
-                val dist = hypot(p.x - leftScreenShoulderPos.x, p.y - leftScreenShoulderPos.y)
-                if (dist > leftArmScore) {
-                    leftArmScore = dist
+                val d = hypot(p.x - screenLeftShoulder.x, p.y - screenLeftShoulder.y)
+                if (d > leftArmScore) {
+                    leftArmScore = d
                     leftArmTarget = p
                 }
             } else {
-                val dist = hypot(p.x - rightScreenShoulderPos.x, p.y - rightScreenShoulderPos.y)
-                if (dist > rightArmScore) {
-                    rightArmScore = dist
+                val d = hypot(p.x - screenRightShoulder.x, p.y - screenRightShoulder.y)
+                if (d > rightArmScore) {
+                    rightArmScore = d
                     rightArmTarget = p
                 }
             }
         }
 
-        // Find farthest foot points on screen-left and screen-right in lower leg zone
         var leftFootTarget: Vec2? = null
         var leftFootScore = 0f
         var rightFootTarget: Vec2? = null
         var rightFootScore = 0f
+        val lowerStartY = pelvisY + sketchHeight * 0.14f
 
         for (p in pts) {
             if (p.y < lowerStartY) continue
-            if (p.x <= pelvisX + bodyHeight * 0.04f) {
-                val dist = hypot(p.x - leftScreenHipPos.x, p.y - leftScreenHipPos.y) + (p.y - lowerStartY) * 0.6f
-                if (dist > leftFootScore) {
-                    leftFootScore = dist
+            if (p.x <= pelvisX + sketchHeight * 0.04f) {
+                val d = hypot(p.x - screenLeftHip.x, p.y - screenLeftHip.y) + (p.y - lowerStartY) * 0.6f
+                if (d > leftFootScore) {
+                    leftFootScore = d
                     leftFootTarget = p
                 }
             }
-            if (p.x >= pelvisX - bodyHeight * 0.04f) {
-                val dist = hypot(p.x - rightScreenHipPos.x, p.y - rightScreenHipPos.y) + (p.y - lowerStartY) * 0.6f
-                if (dist > rightFootScore) {
-                    rightFootScore = dist
+            if (p.x >= pelvisX - sketchHeight * 0.04f) {
+                val d = hypot(p.x - screenRightHip.x, p.y - screenRightHip.y) + (p.y - lowerStartY) * 0.6f
+                if (d > rightFootScore) {
+                    rightFootScore = d
                     rightFootTarget = p
                 }
             }
         }
 
-        // 2-pass 3D-constrained IK so arms & legs converge cleanly onto the sketch extremities
-        val minArmReach = bodyHeight * 0.09f
+        val minArmReach = sketchHeight * 0.10f
         repeat(2) {
             if (leftArmTarget != null && leftArmScore > minArmReach) {
-                fitted = IkSolver3D.dragJointScreen(blueprint, fitted, leftScreenWristId, leftArmTarget, viewportAspect)
+                fitted = IkSolver3D.dragJointScreen(blueprint, fitted, screenLeftWristId, leftArmTarget, viewportAspect)
             }
             if (rightArmTarget != null && rightArmScore > minArmReach) {
-                fitted = IkSolver3D.dragJointScreen(blueprint, fitted, rightScreenWristId, rightArmTarget, viewportAspect)
+                fitted = IkSolver3D.dragJointScreen(blueprint, fitted, screenRightWristId, rightArmTarget, viewportAspect)
             }
             if (leftFootTarget != null) {
-                fitted = IkSolver3D.dragJointScreen(blueprint, fitted, leftScreenAnkleId, leftFootTarget, viewportAspect)
+                fitted = IkSolver3D.dragJointScreen(blueprint, fitted, screenLeftAnkleId, leftFootTarget, viewportAspect)
             }
             if (rightFootTarget != null) {
-                fitted = IkSolver3D.dragJointScreen(blueprint, fitted, rightScreenAnkleId, rightFootTarget, viewportAspect)
+                fitted = IkSolver3D.dragJointScreen(blueprint, fitted, screenRightAnkleId, rightFootTarget, viewportAspect)
             }
         }
 
         @Suppress("UNUSED_VARIABLE")
-        val unused = leftScreenShoulderId
+        val unusedY = chestY
         return fitted
     }
 }

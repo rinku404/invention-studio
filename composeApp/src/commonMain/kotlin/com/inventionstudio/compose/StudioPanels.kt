@@ -131,6 +131,40 @@ fun StudioHudOverlay(
             }
         }
 
+        // 1b. Quick View-Orientation Strip (visible ONLY while in Adjust mode!)
+        if (controller.toolMode == StudioToolMode.ADJUST) {
+            val activeYaw = controller.targetCharacterLayer()?.pose?.camera?.yawDeg ?: 0f
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 50.dp)
+                    .horizontalScroll(rememberScrollState())
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioColors.PanelBg)
+                    .border(1.dp, StudioColors.PanelBorder, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf(
+                    "Front" to 0f,
+                    "3/4 L" to 45f,
+                    "Side L" to 90f,
+                    "Back" to 180f,
+                    "Side R" to -90f,
+                    "3/4 R" to -45f,
+                ).forEach { (label, yaw) ->
+                    val diff = kotlin.math.abs(((activeYaw - yaw + 540f) % 360f) - 180f)
+                    StudioChipButton(
+                        text = label,
+                        accent = StudioColors.HamptonViolet,
+                        selected = diff < 18f,
+                        onClick = { controller.setActiveCharacterViewYaw(yaw, label) },
+                    )
+                }
+            }
+        }
+
         // 2. Tiny Top-Right Utility Pair: Update + Settings
         Row(
             modifier = Modifier
