@@ -231,6 +231,13 @@ fun StudioHudOverlay(
                             onClick = { controller.previewSceneViewYaw(yaw, label) },
                         )
                     }
+                    VerticalHairline()
+                    StudioChipButton(
+                        text = if (controller.showFloorGrid) "Grid ON" else "Grid OFF",
+                        accent = StudioColors.ColEraseBlue,
+                        selected = controller.showFloorGrid,
+                        onClick = { controller.toggleFloorGrid() },
+                    )
                 }
             }
         }
@@ -336,7 +343,7 @@ private fun IbisLayerDock(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Header: + Folder | + Sketch | + 3D Char
+                // Header: + Folder | + Sketch | + 3D | Grid
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -349,6 +356,12 @@ private fun IbisLayerDock(
                         fontWeight = FontWeight.Bold,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        StudioChipButton(
+                            text = if (controller.showFloorGrid) "Grid" else "No Grid",
+                            accent = StudioColors.ColEraseBlue,
+                            selected = controller.showFloorGrid,
+                            onClick = { controller.toggleFloorGrid() },
+                        )
                         StudioChipButton(
                             text = "+ Folder",
                             accent = StudioColors.HamptonTerracotta,

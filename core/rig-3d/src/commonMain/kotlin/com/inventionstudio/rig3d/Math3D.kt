@@ -557,6 +557,35 @@ class OrbitCamera(
     }
 
     /**
+     * Clips a 3D world-space line segment [a]->[b] cleanly against the camera near plane
+     * (`depth >= nearClip`) and projects both clipped endpoints to normalized 2D [0..1] screen coords.
+     * Returns null if the entire segment lies behind the camera.
+     */
+    fun projectClippedSegment(a: Vec3, b: Vec3, nearClip: Float = 0.25f): Pair<Vec2, Vec2>? {
+        var ca = viewMatrix.transformPoint(a)
+        var cb = viewMatrix.transformPoint(b)
+        var da = -ca.z
+        var db = -cb.z
+        if (da <= nearClip && db <= nearClip) return null
+        if (da < nearClip) {
+            val t = (nearClip - da) / (db - da)
+            ca = Vec3(ca.x + (cb.x - ca.x) * t, ca.y + (cb.y - ca.y) * t, -nearClip)
+            da = nearClip
+        } else if (db < nearClip) {
+            val t = (nearClip - db) / (da - db)
+            cb = Vec3(cb.x + (ca.x - cb.x) * t, cb.y + (ca.y - cb.y) * t, -nearClip)
+            db = nearClip
+        }
+        val shiftY = projMatrix.m[9]
+        val ax = ((fX * ca.x) / da + 1f) * 0.5f
+        val ay = (1f - ((fY * ca.y) / da - shiftY)) * 0.5f
+        val bx = ((fX * cb.x) / db + 1f) * 0.5f
+        val by = (1f - ((fY * cb.y) / db - shiftY)) * 0.5f
+        if (!ax.isFinite() || !ay.isFinite() || !bx.isFinite() || !by.isFinite()) return null
+        return Vec2(ax, ay) to Vec2(bx, by)
+    }
+
+    /**
      * Unprojects a normalized screen delta [dx, dy] at a given positive camera-space [depth]
      * into a 3D world-space displacement parallel to the camera image plane.
      */

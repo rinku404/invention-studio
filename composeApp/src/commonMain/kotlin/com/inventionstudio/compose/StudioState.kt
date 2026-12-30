@@ -114,6 +114,7 @@ class StudioController(
 
     var selectedJoint by mutableStateOf<JointId?>(null)
     var editingCharacterLayerId by mutableStateOf<String?>(null)
+    var showFloorGrid by mutableStateOf(true)
 
     var viewportAspect by mutableFloatStateOf(
         ThreeSurfacePoolPlan.DEFAULT_CANVAS_WIDTH.toFloat() / ThreeSurfacePoolPlan.DEFAULT_CANVAS_HEIGHT.toFloat(),
@@ -218,6 +219,11 @@ class StudioController(
     fun dismissToast() {
         toastJob?.cancel()
         toastMessage = null
+    }
+
+    fun toggleFloorGrid() {
+        showFloorGrid = !showFloorGrid
+        showToast(if (showFloorGrid) "Floor Grid ON" else "Floor Grid OFF")
     }
 
     fun selectPenMode() {

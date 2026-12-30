@@ -51,12 +51,16 @@ import com.inventionstudio.canvas.ThreeSurfacePoolPlan
 import com.inventionstudio.canvas.VectorStroke
 import com.inventionstudio.rig3d.DEG_TO_RAD
 import com.inventionstudio.rig3d.JointId
+import com.inventionstudio.rig3d.OrbitCamera
 import com.inventionstudio.rig3d.ProjectedRigScene
 import com.inventionstudio.rig3d.RAD_TO_DEG
 import com.inventionstudio.rig3d.Vec2
+import com.inventionstudio.rig3d.Vec3
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
@@ -486,6 +490,16 @@ fun StudioCanvasViewport(
                     style = Stroke(width = 2f),
                 )
 
+                // Infinite 3D Perspective Floor Grid (y = 0) clipped cleanly inside the archival paper
+                if (controller.showFloorGrid) {
+                    val orbitCam = controller.effectiveViewportCamera().toOrbitCamera(PAPER_ASPECT)
+                    withTransform({
+                        clipRect(left = 0f, top = 0f, right = PAPER_W, bottom = PAPER_H)
+                    }) {
+                        drawInfiniteFloorGrid(orbitCam)
+                    }
+                }
+
                 // Render every visible layer in exact ibisPaint bottom-to-top tree order!
                 val activeSketchId = controller.targetSketchLayer()?.id
                 for (resolved in resolvedLayers) {
@@ -660,6 +674,113 @@ private fun resolvePressure(rawPressure: Float, type: PointerType): Float = when
     type == PointerType.Mouse -> 0.65f
     rawPressure.isFinite() && rawPressure > 0f -> rawPressure.coerceIn(0.05f, 1f)
     else -> 0.55f
+}
+
+private fun DrawScope.drawInfiniteFloorGrid(cam: OrbitCamera) {
+    val gridRadius = 26
+    val subSteps = 6
+    val centerX = floor(cam.target.x).toInt()
+    val centerZ = floor(cam.target.z).toInt()
+    val maxDist = gridRadius.toFloat()
+
+    // Subtle 3D horizon line matching camera eye level
+    val horizonY = cam.horizonScreenY() * PAPER_H
+    if (horizonY in -20f..(PAPER_H + 20f)) {
+        drawLine(
+            color = Color(0xFF64748B).copy(alpha = 0.28f),
+            start = Offset(0f, horizonY),
+            end = Offset(PAPER_W, horizonY),
+            strokeWidth = 1.8f,
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f)),
+        )
+    }
+
+    fun drawSegmentedGridLine(
+        x0: Float,
+        z0: Float,
+        x1: Float,
+        z1: Float,
+        baseColor: Color,
+        baseAlpha: Float,
+        strokeWidth: Float,
+    ) {
+        val invSteps = 1f / subSteps
+        for (s in 0 until subSteps) {
+            val t0 = s * invSteps
+            val t1 = (s + 1) * invSteps
+            val ax = x0 + (x1 - x0) * t0
+            val az = z0 + (z1 - z0) * t0
+            val bx = x0 + (x1 - x0) * t1
+            val bz = z0 + (z1 - z0) * t1
+
+            val midX = (ax + bx) * 0.5f - cam.target.x
+            val midZ = (az + bz) * 0.5f - cam.target.z
+            val radial = hypot(midX, midZ)
+            val fade = (1f - (radial / maxDist)).coerceIn(0f, 1f)
+            val alpha = baseAlpha * fade * fade
+            if (alpha < 0.015f) continue
+
+            val projected = cam.projectClippedSegment(Vec3(ax, 0f, az), Vec3(bx, 0f, bz)) ?: continue
+            val (pA, pB) = projected
+            drawLine(
+                color = baseColor.copy(alpha = alpha),
+                start = Offset(pA.x * PAPER_W, pA.y * PAPER_H),
+                end = Offset(pB.x * PAPER_W, pB.y * PAPER_H),
+                strokeWidth = strokeWidth,
+            )
+        }
+    }
+
+    val minX = (centerX - gridRadius).toFloat()
+    val maxX = (centerX + gridRadius).toFloat()
+    val minZ = (centerZ - gridRadius).toFloat()
+    val maxZ = (centerZ + gridRadius).toFloat()
+
+    // Lines parallel to X axis (constant Z)
+    for (zi in (centerZ - gridRadius)..(centerZ + gridRadius)) {
+        val z = zi.toFloat()
+        val isOriginAxis = zi == 0
+        val isMajor = zi % 5 == 0
+        val color = when {
+            isOriginAxis -> StudioColors.HamptonRed
+            isMajor -> Color(0xFF475569)
+            else -> Color(0xFF64748B)
+        }
+        val alpha = when {
+            isOriginAxis -> 0.55f
+            isMajor -> 0.36f
+            else -> 0.20f
+        }
+        val width = when {
+            isOriginAxis -> 2.6f
+            isMajor -> 2.0f
+            else -> 1.25f
+        }
+        drawSegmentedGridLine(minX, z, maxX, z, color, alpha, width)
+    }
+
+    // Lines parallel to Z axis (constant X)
+    for (xi in (centerX - gridRadius)..(centerX + gridRadius)) {
+        val x = xi.toFloat()
+        val isOriginAxis = xi == 0
+        val isMajor = xi % 5 == 0
+        val color = when {
+            isOriginAxis -> StudioColors.ColEraseBlue
+            isMajor -> Color(0xFF475569)
+            else -> Color(0xFF64748B)
+        }
+        val alpha = when {
+            isOriginAxis -> 0.55f
+            isMajor -> 0.36f
+            else -> 0.20f
+        }
+        val width = when {
+            isOriginAxis -> 2.6f
+            isMajor -> 2.0f
+            else -> 1.25f
+        }
+        drawSegmentedGridLine(x, minZ, x, maxZ, color, alpha, width)
+    }
 }
 
 private fun DrawScope.drawWireframeRig(
